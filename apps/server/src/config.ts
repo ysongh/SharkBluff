@@ -1,5 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import {
+  curveParamsFromHbar,
+  diamToUnits,
+  hbarToTinybars,
+  type CurveParams,
+  type ForfeitMode,
+  type Tax,
+} from '@shark-bluff/core';
+import { normalizeName } from '@shark-bluff/ens';
+import { TESTNET_MIRROR_URL, parsePrivateKey, type Signer } from '@shark-bluff/hedera';
 
 export class ConfigError extends Error {
   override name = 'ConfigError';
@@ -124,25 +134,195 @@ export function describeDb(cfg: DbConfig): string {
   return `${cfg.mode} ${cfg.host}:${cfg.port}/${cfg.database} (tls ${tls}, pool max ${cfg.poolMax})`;
 }
 
+// -------------------------------------------------------------------- game
+
+const DECIMAL = /^\d+(\.\d+)?$/;
+const hbarAmount = z.string().regex(/^\d+(\.\d{1,8})?$/, 'must be an HBAR amount with at most 8 decimals');
+const diamAmount = z.string().regex(/^\d+(\.\d{1,2})?$/, 'must be a DIAM amount with at most 2 decimals');
+
+const GameEnv = z.object({
+  ROUND_SECONDS: z.coerce.number().int().min(30).max(7 * 86_400).default(600),
+  GAME_MODE: z.enum(['fast', 'live']).default('fast'),
+  P0: z.string().regex(DECIMAL, 'must be a decimal HBAR price').default('0.01'),
+  K: z.string().regex(DECIMAL, 'must be a decimal HBAR slope').default('0.0000002'),
+  TAX_NUM: z.coerce.number().int().min(0).default(1),
+  TAX_DEN: z.coerce.number().int().min(1).default(5),
+  START_HBAR: hbarAmount.default('20'),
+  MIN_HOLD: diamAmount.default('10'),
+  FORFEIT_MODE: z.enum(['all', 'proportional']).default('all'),
+  CASHOUT_BUFFER: z.coerce.number().int().min(0).default(60),
+});
+
+export interface GameConfig {
+  roundSeconds: number;
+  mode: 'fast' | 'live';
+  curve: CurveParams;
+  /** The env strings, kept for a round's params_json. */
+  p0Hbar: string;
+  kHbar: string;
+  tax: Tax;
+  startTinybars: bigint;
+  minHoldUnits: bigint;
+  forfeitMode: ForfeitMode;
+  cashoutBufferSeconds: number;
+}
+
+export function parseGameConfig(env: Env): GameConfig {
+  const parsed = GameEnv.safeParse(cleanEnv(env));
+  if (!parsed.success) throw new ConfigError(`game config: ${describeIssues(parsed.error)}`);
+  const e = parsed.data;
+  if (e.TAX_NUM >= e.TAX_DEN) throw new ConfigError('game config: TAX_NUM must be smaller than TAX_DEN');
+  let curve: CurveParams;
+  try {
+    curve = curveParamsFromHbar(e.P0, e.K);
+  } catch (err) {
+    throw new ConfigError(`game config: ${(err as Error).message}`);
+  }
+  return {
+    roundSeconds: e.ROUND_SECONDS,
+    mode: e.GAME_MODE,
+    curve,
+    p0Hbar: e.P0,
+    kHbar: e.K,
+    tax: { num: BigInt(e.TAX_NUM), den: BigInt(e.TAX_DEN) },
+    startTinybars: hbarToTinybars(e.START_HBAR),
+    minHoldUnits: diamToUnits(e.MIN_HOLD),
+    forfeitMode: e.FORFEIT_MODE,
+    cashoutBufferSeconds: e.CASHOUT_BUFFER,
+  };
+}
+
+// ------------------------------------------------------------------ hedera
+
+const ACCOUNT_ID = /^0\.0\.\d+$/;
+const HEDERA_VARS = ['OPERATOR_ID', 'OPERATOR_KEY', 'HOUSE_ID', 'HOUSE_KEY', 'POT_ID', 'TOKEN_ID'] as const;
+
+const HederaEnv = z.object({
+  HEDERA_NETWORK: z.literal('testnet', { error: 'must be testnet (testnet only)' }).default('testnet'),
+  OPERATOR_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  OPERATOR_KEY: z.string(),
+  OPERATOR_KEY_TYPE: z.enum(['ed25519', 'ecdsa']).optional(),
+  HOUSE_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  HOUSE_KEY: z.string(),
+  POT_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  TOKEN_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  MIRROR_URL: z.url().default(TESTNET_MIRROR_URL),
+});
+
+export interface HederaConfig {
+  network: 'testnet';
+  mirrorUrl: string;
+  /** Pays for and funds custodial accounts at join. */
+  operator: Signer;
+  /** Treasury and market maker; pays network fees for player trades (PRP §5). */
+  house: Signer;
+  potId: string;
+  tokenId: string;
+}
+
+export type HederaSetting = { ok: true; config: HederaConfig } | { ok: false; reason: string };
+
+/**
+ * Hedera is optional at boot so the web app can be developed without testnet
+ * credentials; join and trades then answer 503. Errors name variables only.
+ */
+export function parseHederaConfig(env: Env): HederaSetting {
+  const clean = cleanEnv(env);
+  const missing = HEDERA_VARS.filter((name) => !clean[name]);
+  if (missing.length > 0) {
+    return { ok: false, reason: `missing ${missing.join(', ')} (run \`pnpm run setup\` after filling OPERATOR_*)` };
+  }
+  const parsed = HederaEnv.safeParse(clean);
+  if (!parsed.success) throw new ConfigError(`hedera config: ${describeIssues(parsed.error)}`);
+  const e = parsed.data;
+  const signer = (name: string, accountId: string, key: string, type?: 'ed25519' | 'ecdsa'): Signer => {
+    try {
+      return { accountId, privateKey: parsePrivateKey(key, type) };
+    } catch (err) {
+      throw new ConfigError(`hedera config: ${name}: ${(err as Error).message}`);
+    }
+  };
+  return {
+    ok: true,
+    config: {
+      network: 'testnet',
+      mirrorUrl: e.MIRROR_URL,
+      operator: signer('OPERATOR_KEY', e.OPERATOR_ID, e.OPERATOR_KEY, e.OPERATOR_KEY_TYPE),
+      house: signer('HOUSE_KEY', e.HOUSE_ID, e.HOUSE_KEY),
+      potId: e.POT_ID,
+      tokenId: e.TOKEN_ID,
+    },
+  };
+}
+
 // ------------------------------------------------------------------ server
 
 const ServerEnv = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   HOST: z.string().default('127.0.0.1'),
   PORT: z.coerce.number().int().min(1).max(65535).default(8787),
+  ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, 'must be 64 hex characters (32 bytes)').optional(),
+  ADMIN_TOKEN: z.string().min(16, 'must be at least 16 characters').optional(),
+  PUBLIC_BASE_URL: z.url().optional(),
+  TRUST_PROXY: z.enum(['true', 'false']).default('false'),
+  JOIN_LIMIT_PER_IP: z.coerce.number().int().min(1).default(5),
+  JOIN_LIMIT_GLOBAL: z.coerce.number().int().min(1).default(60),
+  JOIN_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(600),
+  ENS_PARENT_NAME: z.string().optional(),
 });
 
 export interface ServerConfig {
   nodeEnv: 'development' | 'test' | 'production';
   host: string;
   port: number;
-  /** Phase 0: optional so the scaffold boots without Supabase. Phase 1 makes it required. */
-  db: DbConfig | null;
+  db: DbConfig;
+  game: GameConfig;
+  hedera: HederaSetting;
+  /** Hex; required whenever Hedera is configured (custodial keys are sealed with it). */
+  encryptionKey: string | null;
+  adminToken: string | null;
+  publicBaseUrl: string | null;
+  trustProxy: boolean;
+  joinLimits: { perIp: number; global: number; windowMs: number };
+  ensParentName: string | null;
 }
 
 export function parseServerConfig(env: Env): ServerConfig {
-  const parsed = ServerEnv.safeParse(cleanEnv(env));
+  const clean = cleanEnv(env);
+  const parsed = ServerEnv.safeParse(clean);
   if (!parsed.success) throw new ConfigError(`server config: ${describeIssues(parsed.error)}`);
-  const db = cleanEnv(env).DATABASE_URL ? parseDbConfig(env) : null;
-  return { nodeEnv: parsed.data.NODE_ENV, host: parsed.data.HOST, port: parsed.data.PORT, db };
+  const e = parsed.data;
+  if (!clean.DATABASE_URL) {
+    throw new ConfigError('DATABASE_URL is required (Supabase Postgres, or a local Postgres with DATABASE_SSL=disable)');
+  }
+  const hedera = parseHederaConfig(env);
+  if (hedera.ok && !e.ENCRYPTION_KEY) {
+    throw new ConfigError('ENCRYPTION_KEY is required when Hedera is configured (`pnpm run setup` generates one)');
+  }
+  let ensParentName: string | null = null;
+  if (e.ENS_PARENT_NAME) {
+    try {
+      ensParentName = normalizeName(e.ENS_PARENT_NAME);
+    } catch {
+      throw new ConfigError('ENS_PARENT_NAME is not a valid ENS name');
+    }
+  }
+  return {
+    nodeEnv: e.NODE_ENV,
+    host: e.HOST,
+    port: e.PORT,
+    db: parseDbConfig(env),
+    game: parseGameConfig(env),
+    hedera,
+    encryptionKey: e.ENCRYPTION_KEY ?? null,
+    adminToken: e.ADMIN_TOKEN ?? null,
+    publicBaseUrl: e.PUBLIC_BASE_URL ?? null,
+    trustProxy: e.TRUST_PROXY === 'true',
+    joinLimits: {
+      perIp: e.JOIN_LIMIT_PER_IP,
+      global: e.JOIN_LIMIT_GLOBAL,
+      windowMs: e.JOIN_LIMIT_WINDOW_SECONDS * 1000,
+    },
+    ensParentName,
+  };
 }

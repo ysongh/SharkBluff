@@ -1,0 +1,80 @@
+/**
+ * Server glue around the pure points rules in packages/core: loading streak
+ * state, settling it at a balance change, and computing live (read-only) points.
+ */
+import {
+  LOCK_TIERS,
+  settle,
+  streakMultiplier,
+  totalMultiplier,
+  type ActiveLock,
+  type SettleContext,
+  type StreakState,
+} from '@shark-bluff/core';
+import type { PositionRow } from '../db/repos/positions.ts';
+import type { RoundRow } from '../db/repos/rounds.ts';
+import { streakOf } from '../db/repos/streaks.ts';
+import type { Db } from '../db/tx.ts';
+import { toMs } from '../lib/util.ts';
+
+export function activeLock(position: PositionRow, nowMs: number): ActiveLock | null {
+  const until = toMs(position.frozen_until_ms);
+  if (until == null || until <= nowMs || !position.lock_tier) return null;
+  return { untilMs: until, multiplier: LOCK_TIERS[position.lock_tier].multiplier };
+}
+
+export function settleContext(round: RoundRow, position: PositionRow | null, nowMs: number): SettleContext {
+  const startMs = toMs(round.start_ms)!;
+  const endMs = toMs(round.end_ms)!;
+  return {
+    units: position?.token_units ?? 0n,
+    lock: position ? activeLock(position, nowMs) : null,
+    roundSeconds: Math.round((endMs - startMs) / 1000),
+    roundStartMs: startMs,
+    roundEndMs: endMs,
+  };
+}
+
+/** No row yet: nothing earned, no streak until the first inflow. */
+export const freshStreak = (nowMs: number): StreakState => ({
+  streakStartMs: null,
+  unpaidMp: 0n,
+  lastSettledMs: nowMs,
+  bestStreakMs: 0,
+});
+
+/** Loads (locking the row) and settles a player's streak up to now, inside a transaction. */
+export async function settledStreak(
+  db: Db,
+  playerId: bigint,
+  round: RoundRow,
+  position: PositionRow | null,
+  nowMs: number,
+): Promise<StreakState> {
+  const state = (await streakOf(db, playerId, round.id, { forUpdate: true })) ?? freshStreak(nowMs);
+  return settle(state, settleContext(round, position, nowMs), nowMs);
+}
+
+export interface LiveScore {
+  points: bigint;
+  multiplier: number;
+  streakStartMs: number | null;
+}
+
+/** Points as of now without persisting anything (the "on read" settlement of PRP §4.3). */
+export function liveScore(
+  state: StreakState | undefined,
+  round: RoundRow | null,
+  position: PositionRow | null,
+  nowMs: number,
+): LiveScore {
+  if (!round || !state) return { points: state?.unpaidMp ?? 0n, multiplier: 100, streakStartMs: null };
+  const ctx = settleContext(round, position, nowMs);
+  const settled = settle(state, ctx, nowMs);
+  const holding = settled.streakStartMs != null && ctx.units > 0n;
+  const at = Math.min(nowMs, ctx.roundEndMs);
+  const multiplier = holding
+    ? totalMultiplier(streakMultiplier(settled.streakStartMs!, at, ctx.roundSeconds), ctx.lock?.multiplier ?? null)
+    : 100;
+  return { points: settled.unpaidMp, multiplier, streakStartMs: holding ? settled.streakStartMs : null };
+}

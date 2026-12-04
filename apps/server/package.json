@@ -4,8 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./chain": "./src/chain/gateway.ts",
     "./config": "./src/config.ts",
-    "./db": "./src/db/index.ts"
+    "./db": "./src/db/index.ts",
+    "./server": "./src/server.ts"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -14,6 +16,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@shark-bluff/core": "workspace:*",
+    "@shark-bluff/ens": "workspace:*",
+    "@shark-bluff/hedera": "workspace:*",
     "fastify": "5.12.8",
     "pg": "8.23.1",
     "zod": "4.6.7"

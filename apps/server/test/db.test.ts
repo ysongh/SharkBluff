@@ -115,3 +115,19 @@ test('bigint parameters are sent without precision loss', async () => {
   const { rows } = await pool.query<{ v: bigint }>('select ($1::bigint + 1) as v', [value]);
   assert.equal(rows[0]?.v, value + 1n);
 });
+
+test('Data API roles have no privileges on any app table (second barrier)', async () => {
+  const { rows } = await pool.query<{ relname: string; role: string; granted: boolean }>(
+    `select c.relname, r.role,
+            has_table_privilege(r.role, c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') as granted
+       from pg_class c
+       join pg_namespace n on n.oid = c.relnamespace
+      cross join (values ('anon'), ('authenticated'), ('service_role')) as r(role)
+      where n.nspname = 'sharkbluff' and c.relkind = 'r'`,
+  );
+  const tables = new Set(rows.map((row) => row.relname));
+  for (const table of ['players', 'rounds', 'positions', 'streaks', 'chain_ops', 'ledger']) {
+    assert.ok(tables.has(table), `table sharkbluff.${table} exists`);
+  }
+  for (const row of rows) assert.equal(row.granted, false, `${row.role} must have no privilege on ${row.relname}`);
+});

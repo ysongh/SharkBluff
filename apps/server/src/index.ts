@@ -1,8 +1,12 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { buildApp } from './app.ts';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { HederaGateway } from './chain/gateway.ts';
 import { ConfigError, describeDb, parseServerConfig } from './config.ts';
+import { MIGRATIONS_DIR, migrationStatus, readMigrations } from './db/index.ts';
 import { createPool } from './db/pool.ts';
+import { errorText } from './game/deps.ts';
+import { assembleServer } from './server.ts';
 
 const envFile = path.resolve(import.meta.dirname, '../../../.env.local');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -18,15 +22,56 @@ try {
   throw err;
 }
 
-const pool = config.db ? createPool(config.db) : null;
-const app = buildApp({ pool });
+const pool = createPool(config.db);
+const migrations = await migrationStatus(pool, readMigrations(MIGRATIONS_DIR));
+if (migrations.problems.length > 0 || migrations.pending.length > 0) {
+  console.error(
+    `[db] ${[...migrations.problems, ...migrations.pending.map((f) => `pending migration ${f}`)].join('; ')}. Run \`pnpm db:migrate\`.`,
+  );
+  await pool.end();
+  process.exit(1);
+}
 
-if (config.db) app.log.info(`database: ${describeDb(config.db)}`);
-else app.log.warn('DATABASE_URL not set: running without a database (Phase 0 scaffold only)');
+const chain = config.hedera.ok ? new HederaGateway(config.hedera.config) : null;
+
+// The market needs HOUSE/POT balances from the mirror once at boot: retry briefly.
+let parts;
+for (let attempt = 1; ; attempt += 1) {
+  try {
+    parts = await assembleServer({
+      pool,
+      game: config.game,
+      chain,
+      chainProblem: config.hedera.ok ? null : config.hedera.reason,
+      encryptionKey: config.encryptionKey,
+      adminToken: config.adminToken,
+      publicBaseUrl: config.publicBaseUrl,
+      production: config.nodeEnv === 'production',
+      trustProxy: config.trustProxy,
+      joinLimits: config.joinLimits,
+      ensParentName: config.ensParentName,
+    });
+    break;
+  } catch (err) {
+    if (attempt >= 3) {
+      console.error(`[boot] ${errorText(err)}`);
+      process.exit(1);
+    }
+    await sleep(2_000);
+  }
+}
+
+const { app, recovery } = parts;
+app.log.info(`database: ${describeDb(config.db)}`);
+if (!config.hedera.ok) app.log.warn(`Hedera not configured: ${config.hedera.reason}. Join and trades answer 503.`);
+if (!config.adminToken) app.log.warn('ADMIN_TOKEN not set: admin routes (round start/end) are disabled.');
+recovery.start();
+void recovery.runOnce();
 
 const shutdown = async () => {
-  await app.close();
-  await pool?.end();
+  await parts.close();
+  chain?.close();
+  await pool.end();
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
