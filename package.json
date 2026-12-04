@@ -1,0 +1,34 @@
+{
+  "name": "shark-bluff",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.4",
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "scripts": {
+    "dev": "pnpm --parallel --filter @shark-bluff/web --filter @shark-bluff/server dev",
+    "build": "pnpm --filter @shark-bluff/web build",
+    "test": "pnpm -r --if-present test && tsx --test scripts/lib/*.test.ts",
+    "typecheck": "pnpm -r --if-present typecheck && tsc --noEmit -p tsconfig.json",
+    "setup": "tsx scripts/setup.ts",
+    "spike:s1": "tsx scripts/spikes/s1-fee-exemption.ts",
+    "spike:s2": "tsx scripts/spikes/s2-freeze-schedule.ts",
+    "spike:s3": "tsx scripts/spikes/s3-atomic-swap.ts",
+    "spike:s4": "tsx scripts/spikes/s4-fee-schedule.ts",
+    "spike:s5": "tsx scripts/spikes/s5-ens-subname.ts",
+    "spike:s6": "tsx scripts/spikes/s6-limits-and-accounts.ts",
+    "db:migrate": "tsx scripts/db-migrate.ts",
+    "db:check": "tsx scripts/db-check.ts"
+  },
+  "devDependencies": {
+    "@shark-bluff/core": "workspace:*",
+    "@shark-bluff/ens": "workspace:*",
+    "@shark-bluff/hedera": "workspace:*",
+    "@shark-bluff/server": "workspace:*",
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "zod": "4.6.7"
+  }
+}

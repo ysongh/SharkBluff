@@ -1,0 +1,17 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+
+# Secrets and local data: never commit (AGENTS.md)
+.env*
+!.env.example
+data/
+*.db
+*.db-*
+certs/
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
