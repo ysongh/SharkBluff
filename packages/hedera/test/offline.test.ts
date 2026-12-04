@@ -182,3 +182,40 @@ test('parsePrivateKey: DER round-trip, raw hex needs a type, errors never echo t
   assert.throws(() => parsePrivateKey(raw), noEcho);
   assert.throws(() => parsePrivateKey(`zz${raw}`), noEcho);
 });
+
+test('preset transaction IDs: generated for the payer, parsed back, valid start recovered', async () => {
+  const { newTransactionId, txValidStartMs, TX_VALID_DURATION_MS } = await import('../src/index.ts');
+  const before = Date.now();
+  const txId = newTransactionId('0.0.1234');
+  assert.match(txId, /^0\.0\.1234@\d+\.\d+$/);
+  assert.equal(TransactionId.fromString(txId).toString(), txId);
+  const start = txValidStartMs(txId);
+  // The SDK backdates valid start by a few seconds to tolerate clock skew.
+  assert.ok(start <= before + 1_000 && start >= before - 60_000, `valid start ${start} vs now ${before}`);
+  assert.equal(txValidStartMs('0.0.5@1700000000.123456789'), 1_700_000_000_123);
+  assert.equal(TX_VALID_DURATION_MS, 120_000);
+});
+
+test('custodial keys: ED25519, DER round-trip, public key derivable from the private key', async () => {
+  const { generateCustodialKey, publicKeyRawOf } = await import('../src/index.ts');
+  const key = generateCustodialKey();
+  const parsed = parsePrivateKey(key.privateKeyDer);
+  assert.equal(parsed.type, 'ED25519');
+  assert.equal(parsed.publicKey.toStringRaw(), key.publicKeyRaw);
+  assert.equal(publicKeyRawOf(key.privateKeyDer), key.publicKeyRaw);
+  assert.notEqual(generateCustodialKey().privateKeyDer, key.privateKeyDer);
+});
+
+test('a preset transaction ID survives freezing a trade transfer', () => {
+  const payer = AccountId.fromString('0.0.1001');
+  const txId = TransactionId.generate(payer);
+  const tx = buildTransfer({
+    hbar: [{ accountId: '0.0.2001', amount: -5n }, { accountId: '0.0.1001', amount: 5n }],
+    token: { tokenId: '0.0.3001', moves: [{ accountId: '0.0.1001', amount: -7n }, { accountId: '0.0.2001', amount: 7n }] },
+  })
+    .setTransactionId(txId)
+    .setNodeAccountIds([AccountId.fromString('0.0.3')])
+    .freeze();
+  const parsed = Transaction.fromBytes(tx.toBytes());
+  assert.equal(parsed.transactionId?.toString(), txId.toString());
+});

@@ -18,3 +18,19 @@ export function parsePrivateKey(text: string, type?: KeyType): PrivateKey {
 
 /** New custodial/system keys are ED25519 (PRP §5). */
 export const generateEd25519Key = (): PrivateKey => PrivateKey.generateED25519();
+
+export interface CustodialKey {
+  /** DER hex. Encrypt before storing; never log or return it. */
+  privateKeyDer: string;
+  /** Raw hex public key (mirror node `account.publickey` lookups). */
+  publicKeyRaw: string;
+}
+
+/** A new ED25519 key for a custodial player account, as strings. */
+export function generateCustodialKey(): CustodialKey {
+  const key = PrivateKey.generateED25519();
+  return { privateKeyDer: key.toStringDer(), publicKeyRaw: key.publicKey.toStringRaw() };
+}
+
+/** Raw hex public key of a DER private key (to check a decrypted key belongs to its row). */
+export const publicKeyRawOf = (privateKeyDer: string): string => parsePrivateKey(privateKeyDer).publicKey.toStringRaw();

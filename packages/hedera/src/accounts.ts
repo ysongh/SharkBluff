@@ -32,7 +32,7 @@ export interface AccountCreateResult extends TxResult {
 export async function createAccount(
   client: Client,
   p: AccountCreateParams,
-  opts: { record?: boolean } = {},
+  opts: { record?: boolean; txId?: string } = {},
 ): Promise<AccountCreateResult> {
   const result = await submit(client, buildAccountCreate(p), opts);
   return { ...result, accountId: result.receipt?.accountId?.toString() ?? null };

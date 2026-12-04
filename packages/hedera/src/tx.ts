@@ -1,6 +1,9 @@
 import {
+  AccountId,
   PrecheckStatusError,
+  ReceiptStatusError,
   Status,
+  TransactionId,
   TransactionReceiptQuery,
   type Client,
   type PrivateKey,
@@ -24,16 +27,25 @@ export interface TxResult {
 }
 
 /**
+ * A fresh transaction ID for `payerAccountId` (SDK form). Callers that must
+ * recover an uncertain outcome persist it first and pass it to `submit`.
+ */
+export const newTransactionId = (payerAccountId: string): string =>
+  TransactionId.generate(AccountId.fromString(payerAccountId)).toString();
+
+/**
  * Freezes the transaction with the payer's client (if not already frozen),
  * adds the extra signatures, submits it and waits for the receipt.
  * Hedera statuses never throw: failures come back as { ok: false, status }.
  * Network errors (timeouts, unreachable nodes) still throw.
+ * `txId` presets the transaction ID (the payer must be the client's operator).
  */
 export async function submit(
   client: Client,
   tx: Transaction,
-  opts: { signers?: PrivateKey[]; record?: boolean } = {},
+  opts: { signers?: PrivateKey[]; record?: boolean; txId?: string } = {},
 ): Promise<TxResult> {
+  if (opts.txId && !tx.isFrozen()) tx.setTransactionId(TransactionId.fromString(opts.txId));
   if (!tx.isFrozen()) tx.freezeWith(client);
   for (const key of opts.signers ?? []) await tx.sign(key);
 
@@ -81,6 +93,37 @@ export async function submit(
 export async function receiptStatus(client: Client, txId: string): Promise<string> {
   const receipt = await new TransactionReceiptQuery().setTransactionId(txId).setValidateStatus(false).execute(client);
   return receipt.status.toString();
+}
+
+export interface ReceiptLookup {
+  status: string;
+  /** Set for a successful account creation. */
+  accountId: string | null;
+}
+
+/**
+ * Recovery lookup: the receipt of a transaction we may or may not have
+ * submitted. Returns null when the network has no receipt (never submitted,
+ * still pending, or older than the receipt retention window: use the mirror).
+ */
+export async function lookupReceipt(client: Client, txId: string): Promise<ReceiptLookup | null> {
+  try {
+    const receipt = await new TransactionReceiptQuery()
+      .setTransactionId(TransactionId.fromString(txId))
+      .setValidateStatus(false)
+      .execute(client);
+    const status = receipt.status.toString();
+    if (status === Status.ReceiptNotFound.toString() || status === Status.Unknown.toString()) return null;
+    return { status, accountId: receipt.accountId?.toString() ?? null };
+  } catch (err) {
+    if (
+      (err instanceof PrecheckStatusError || err instanceof ReceiptStatusError) &&
+      err.status.toString() === Status.ReceiptNotFound.toString()
+    ) {
+      return null;
+    }
+    throw err;
+  }
 }
 
 /** Net change of one account's token balance in a record (0n if absent). */

@@ -20,6 +20,16 @@ export const hashscan = {
 
 const SDK_TX_ID = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)(\?scheduled)?$/;
 
+/** A transaction can only reach consensus within this window after its valid start. */
+export const TX_VALID_DURATION_MS = 120_000;
+
+/** Valid-start time of an SDK-form transaction ID, in ms since epoch. */
+export function txValidStartMs(txId: string): number {
+  const match = SDK_TX_ID.exec(txId);
+  if (!match) throw new Error(`not an SDK transaction ID: '${txId}'`);
+  return Number(match[2]) * 1000 + Math.floor(Number((match[3] ?? '0').padStart(9, '0')) / 1_000_000);
+}
+
 /**
  * Converts the SDK form '0.0.5@1700000000.123' to the mirror REST form
  * '0.0.5-1700000000-000000123' (nanos zero-padded to 9 digits).

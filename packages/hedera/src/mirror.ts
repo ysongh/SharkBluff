@@ -43,6 +43,21 @@ export async function mirrorTransaction(
   return body == null ? null : TransactionsResponse.parse(body).transactions;
 }
 
+const AccountTokensResponse = z.object({
+  tokens: z.array(z.object({ token_id: z.string(), balance: z.union([z.number(), z.string()]) })),
+});
+
+/**
+ * An account's balance of one token, in smallest units, as the mirror sees it
+ * (a few seconds behind consensus). null if the account is not associated.
+ */
+export async function mirrorTokenBalance(mirrorUrl: string, accountId: string, tokenId: string): Promise<bigint | null> {
+  const body = await getJson(`${mirrorUrl}/accounts/${accountId}/tokens?token.id=${tokenId}`);
+  if (body == null) return null;
+  const entry = AccountTokensResponse.parse(body).tokens.find((t) => t.token_id === tokenId);
+  return entry ? BigInt(entry.balance) : null;
+}
+
 /** Accounts whose key is this public key (raw hex). Used to recover after a crash in setup. */
 export async function mirrorAccountsByPublicKey(
   mirrorUrl: string,
