@@ -1,0 +1,10 @@
+# Netlify site with base directory apps/web. Deployment is Phase 4; the /api
+# proxy to the Fastify server (keeps the session cookie first-party) is added then.
+[build]
+  command = "pnpm build"
+  publish = "dist"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
