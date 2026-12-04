@@ -1,0 +1,23 @@
+# Evidence
+
+Real on-chain evidence only: transaction, schedule, token, topic and account IDs with
+Hashscan (Hedera testnet) or Etherscan (Sepolia) links. Mocked or local results never go here.
+This file feeds the README's Hedera feature map.
+
+## Phase 0 (2026-12-03)
+
+### Hedera testnet
+
+No entries yet. `pnpm run setup` and spikes S1, S2, S3, S4 and S6 are BLOCKED: no operator
+credentials are configured, so nothing was submitted to the network.
+
+### ENS (Sepolia)
+
+No transactions yet (the S5 write path is BLOCKED on `SEPOLIA_RPC_URL`, `ENS_PARENT_NAME` and
+`ENS_OWNER_PRIVATE_KEY`).
+
+Read-only check (S5 part A, no transaction): `ur.integration-tests.eth` resolved to
+`0x2222222222222222222222222222222222222222` through the Sepolia Universal Resolver
+(`0xeeeeeeee14d718c2b47d9923deab1335e144eeee`, as configured in viem 2.58.8) at block 12267163
+(final Phase 0 run; also at block 12267148 in an earlier run).
+ENS publishes this name as the ENSv2-readiness check (docs.ens.domains/web/ensv2-readiness).
