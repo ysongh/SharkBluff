@@ -1,0 +1,33 @@
+/** Shark Bluff runs on Hedera testnet only (AGENTS.md). */
+export type HederaNetwork = 'testnet';
+
+export const TESTNET_MIRROR_URL = 'https://testnet.mirrornode.hedera.com/api/v1';
+
+const HASHSCAN = 'https://hashscan.io';
+
+/**
+ * Hashscan accepts transaction IDs in the SDK's '@' form (with nanos), the
+ * mirror node's dash form, consensus timestamps and hashes, plus an optional
+ * '?scheduled' suffix (checked against the explorer's TransactionLocParser).
+ */
+export const hashscan = {
+  transaction: (network: HederaNetwork, txId: string) => `${HASHSCAN}/${network}/transaction/${txId}`,
+  account: (network: HederaNetwork, id: string) => `${HASHSCAN}/${network}/account/${id}`,
+  token: (network: HederaNetwork, id: string) => `${HASHSCAN}/${network}/token/${id}`,
+  topic: (network: HederaNetwork, id: string) => `${HASHSCAN}/${network}/topic/${id}`,
+  schedule: (network: HederaNetwork, id: string) => `${HASHSCAN}/${network}/schedule/${id}`,
+};
+
+const SDK_TX_ID = /^(\d+\.\d+\.\d+)@(\d+)\.(\d+)(\?scheduled)?$/;
+
+/**
+ * Converts the SDK form '0.0.5@1700000000.123' to the mirror REST form
+ * '0.0.5-1700000000-000000123' (nanos zero-padded to 9 digits).
+ */
+export function toMirrorTxId(txId: string): string {
+  const match = SDK_TX_ID.exec(txId);
+  if (!match) throw new Error(`not an SDK transaction ID: '${txId}'`);
+  const [, account, seconds, nanos, scheduled] = match;
+  const id = `${account}-${seconds}-${(nanos ?? '0').padStart(9, '0')}`;
+  return scheduled ? `${id}?scheduled=true` : id;
+}
