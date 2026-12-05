@@ -14,10 +14,13 @@ export interface ApiError {
 }
 
 export interface EnsInfo {
-  /** The planned `<handle>.<parent>` name; registration is asynchronous (PRP §7). */
+  /** `<handle>.<parent>`; its records are written asynchronously, never during the join (PRP §7). */
   name: string | null;
-  /** Phase 1 never registers names, so a configured name is always 'pending'. */
-  status: 'pending' | 'not-configured';
+  /**
+   * 'active': records confirmed on Sepolia; 'pending': queued or in flight (or ENS writes are not
+   * configured on this server, see GameState.ens); 'failed': the last write failed.
+   */
+  status: 'pending' | 'active' | 'failed' | 'not-configured';
 }
 
 export interface PlayerInfo {
@@ -61,6 +64,8 @@ export interface MeState extends PlayerInfo {
   tip: TipInfo | null;
   /** This player's share of the pot in the latest settled round (PRP §4.9). */
   payout: PayoutInfo | null;
+  /** The last confirmed ENS records transaction for this player's name (Sepolia Etherscan). */
+  ensTxUrl: string | null;
 }
 
 export interface LockInfo {
@@ -150,6 +155,8 @@ export interface SharkInfo {
   /** Signed: HBAR_now + tokens × p_now − baseline. */
   pnlHbar: DecimalString;
   baselineHbar: DecimalString | null;
+  /** `shark.<parent>` when an ENS parent is configured; its records are read live from Sepolia. */
+  ensName: string | null;
   /** Newest first. */
   feed: SharkFeedEntry[];
 }
@@ -239,6 +246,8 @@ export interface GameState {
   me: MeState | null;
   shark: SharkInfo | null;
   events: EventsInfo;
+  /** PRP §7: names are derived from `parent`; `writes` is false when this server cannot write records. */
+  ens: { parent: string | null; writes: boolean };
   rules: {
     forfeitMode: ForfeitMode;
     minHoldDiam: DecimalString;

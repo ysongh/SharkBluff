@@ -1,4 +1,4 @@
-import { encodeFunctionData, type Address, type Hex } from 'viem';
+import { TransactionReceiptNotFoundError, encodeFunctionData, keccak256, type Address, type Hex } from 'viem';
 import type { EnsPublicClient, EnsWalletClient } from './client.ts';
 import { dnsEncode } from './names.ts';
 
@@ -54,4 +54,63 @@ export async function setTextRecords(p: {
     args: [encodeSetTexts(p.name, p.records)],
   });
   return p.walletClient.writeContract(request);
+}
+
+/** Calldata for one resolver `multicall` holding every setText for `name`. */
+export function encodeRecordsCall(name: string, records: Record<string, string>): Hex {
+  return encodeFunctionData({ abi: permissionedResolverAbi, functionName: 'multicall', args: [encodeSetTexts(name, records)] });
+}
+
+export interface SignedRecordsTx {
+  /** keccak256 of the signed transaction: its transaction hash, known before it is sent. */
+  hash: Hex;
+  serialized: Hex;
+  nonce: number;
+}
+
+/**
+ * Write-ahead for Sepolia, like the Hedera side (AGENTS.md: persist the
+ * transaction ID before submitting). Simulates first, so a missing
+ * ROLE_SET_TEXT reverts here without spending gas, then builds and signs the
+ * transaction locally. The caller stores `hash` (and the signed bytes), then
+ * broadcasts, and recovers an uncertain send from the receipt.
+ */
+export async function signRecordsTx(p: {
+  publicClient: EnsPublicClient;
+  walletClient: EnsWalletClient;
+  resolver: Address;
+  name: string;
+  records: Record<string, string>;
+}): Promise<SignedRecordsTx> {
+  const calls = encodeSetTexts(p.name, p.records);
+  await p.publicClient.simulateContract({
+    account: p.walletClient.account,
+    address: p.resolver,
+    abi: permissionedResolverAbi,
+    functionName: 'multicall',
+    args: [calls],
+  });
+  const request = await p.walletClient.prepareTransactionRequest({
+    account: p.walletClient.account,
+    chain: p.walletClient.chain,
+    to: p.resolver,
+    data: encodeRecordsCall(p.name, p.records),
+  });
+  const serialized = await p.walletClient.signTransaction(request);
+  return { hash: keccak256(serialized), serialized, nonce: request.nonce };
+}
+
+/** Broadcasts a signed transaction. Re-sending the same bytes is harmless: same hash, mined once. */
+export async function broadcastTx(publicClient: EnsPublicClient, serialized: Hex): Promise<Hex> {
+  return publicClient.sendRawTransaction({ serializedTransaction: serialized });
+}
+
+/** The mined outcome of a transaction, or null while it is not in a block. */
+export async function txStatus(publicClient: EnsPublicClient, hash: Hex): Promise<'success' | 'reverted' | null> {
+  try {
+    return (await publicClient.getTransactionReceipt({ hash })).status;
+  } catch (err) {
+    if (err instanceof TransactionReceiptNotFoundError) return null;
+    throw err;
+  }
 }

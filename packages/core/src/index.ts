@@ -1,5 +1,6 @@
 export * from './bigmath.ts';
 export * from './curve.ts';
+export * from './ens.ts';
 export * from './forfeit.ts';
 export * from './locks.ts';
 export * from './offers.ts';
