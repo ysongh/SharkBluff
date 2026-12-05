@@ -20,7 +20,8 @@
     "spike:s6": "tsx scripts/spikes/s6-limits-and-accounts.ts",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:check": "tsx scripts/db-check.ts",
-    "check:core-loop": "tsx scripts/check-core-loop.ts"
+    "check:core-loop": "tsx scripts/check-core-loop.ts",
+    "e2e": "tsx scripts/e2e-testnet.ts"
   },
   "devDependencies": {
     "@shark-bluff/core": "workspace:*",

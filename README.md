@@ -3,8 +3,23 @@
 The shark bluffs. Hold, and the sellers pay you.
 
 A hold-to-earn web game against an AI "Shark", on Hedera testnet with ENS names on Sepolia.
-Built during ETHGlobal Agentic Markets. **Status: Phase 0 (scaffold and spikes).** The spec
-is [PRP-shark-bluff.md](PRP-shark-bluff.md); process rules are in [AGENTS.md](AGENTS.md).
+Built during ETHGlobal Agentic Markets. **Status: Phase 3 (locks, tips, round end, Verify page),
+not yet run on testnet.** The spec is [PRP-shark-bluff.md](PRP-shark-bluff.md); process rules are
+in [AGENTS.md](AGENTS.md).
+
+## How a round plays
+
+- Buy DIAM on the bonding curve; holding earns points every second, and the multiplier grows with
+  your streak. Any sell (or accepting a Shark offer) pays a 20% exit tax to the pot and forfeits
+  your unpaid points.
+- **Lock** S / M / L (5% / 15% / 30% of the round) for 1.5x / 2x / 3x: HOUSE freezes your DIAM on
+  Hedera, and a scheduled transaction unfreezes it at the lock end. Both links are shown.
+- The **Shark** bluffs: dumps, in-game rumors and offers. It commits each plan's hash to HCS before
+  acting. Holders on a 2x+ streak get a private **tip** with the plan's real intent.
+- **Round end**: the pot is split pro rata by final points, sent by POT, and posted to HCS with a
+  hash. Then the exit tax is switched off for a tax-free **cash-out window**, then back on.
+- **Verify** (`/verify/<round>`): the browser re-reads the round's HCS messages from the public
+  mirror node and recomputes the snapshot commit, every Shark plan and the payout split.
 
 ## Setup
 
@@ -16,7 +31,8 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
    - Database settings: see [Supabase connection setup](#supabase-connection-setup).
    - ENS (Sepolia, for spike S5): `SEPOLIA_RPC_URL`, `ENS_PARENT_NAME`, `ENS_OWNER_PRIVATE_KEY`.
 3. `pnpm run setup`: creates HOUSE, POT, SHARK, the DIAM token and the HCS topic and writes them
-   to `.env.local`. It is idempotent and never prints keys.
+   to `.env.local` (the server signs as POT for payouts, so it needs `POT_KEY` too). It is
+   idempotent and never prints keys.
 4. `pnpm db:migrate`, then `pnpm db:check`.
 5. Spikes: `pnpm spike:s1` … `pnpm spike:s6` (exit code 0 PASS, 1 FAIL, 2 BLOCKED).
 6. Play locally: `pnpm dev`, open http://localhost:5173, pick a handle. Points accrue only during a
@@ -27,6 +43,9 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
 8. Bots: `curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"count":8}' http://127.0.0.1:8787/api/admin/bots`
    creates custodial bot players (each funded with START_HBAR by OPERATOR). Bots, the Shark and
    the game clock (snapshots, crashes, round end) run on their own while a round is live.
+9. `pnpm e2e`: one fast round (`E2E_ROUND_SECONDS`, default 180) with bots on testnet through the
+   real server: a lock with its scheduled unfreeze, payouts, the cash-out window and the Verify
+   checks. It prints PASS/FAIL and every transaction ID with a Hashscan link (about 6 minutes).
 
 ## Supabase connection setup
 
@@ -71,6 +90,7 @@ database. The server needs no persistent volume.
 | `pnpm spike:s1` … `pnpm spike:s6` | Phase 0 spikes |
 | `pnpm db:migrate` / `pnpm db:check` | Apply migrations / check the database |
 | `pnpm check:core-loop` | Phase 1 testnet check: join, buy, sell through the real server |
+| `pnpm e2e` | A fast testnet round with bots, locks, payouts and the cash-out window |
 
 ## Known limitations
 
@@ -82,11 +102,24 @@ database. The server needs no persistent volume.
   record and logs `taxMismatch` in the ledger if the network assessed something else.
 - Trades run one at a time (one server instance), so each is priced on the latest supply. Expect
   a few seconds per trade while Hedera reaches consensus.
-- Rounds start (admin) and stop accruing at their end; payouts, the fee waiver and the cash-out
-  window arrive in Phase 3. ENS names are shown as pending until Phase 4.
+- Rounds start by admin. ENS names are shown as pending until Phase 4, and the round-end ENS record
+  updates arrive with ENS in Phase 4.
 - The Shark runs in scripted mode (Phase 2); `SHARK_MODE=llm` arrives in Phase 4. At round start it is
   topped up to `SHARK_START_TOKENS` / `SHARK_START_HBAR`, not given a fresh grant every round.
 - With the PRP defaults, the Shark alone can move the price at most about 7.8% inside the 60 s crash
   window (10% of its DIAM per 20 s tick, 20% tax), just under `CRASH_DROP_PCT=8`: a crash also needs
   other sellers. For demo rounds, `CRASH_DROP_PCT=6` or `SHARK_TICK_SECONDS=10` makes one likely.
-- The diamond bot's early M lock waits for locks (Phase 3).
+- Locks (Phase 3) assume VERIFY S2: TokenUnfreeze can be a long-term scheduled transaction on
+  testnet. If a schedule cannot be created, or has not run 15 s after the lock end, the server
+  unfreezes the account itself and posts `unlock` to HCS with that transaction ID (the PRP's
+  fallback, always on). An admin ending a round early unfreezes open locks at once.
+- Payouts go out in batches of `PAYOUT_BATCH_SIZE` (9) recipients per POT transfer until VERIFY S6
+  measures the real transfer-list limit. POT pays their fees from its own HBAR (`SETUP_POT_HBAR`).
+- Clearing the exit tax affects every DIAM transfer, so during the cash-out window only sells are
+  open, the Shark and bots sit out, and no new round can start until the tax is restored. A server
+  restart during the window restores the tax on its next tick once the window has passed.
+- Bots share the pot like players; set `PAYOUT_TO_BOTS=false` to pay people only.
+- Loyal-holder tips live in server memory: a restart drops open tips (the plans stay committed on
+  HCS and are still revealed).
+- The mirror reconciliation (every 10 s) checks player accounts. HOUSE, POT and SHARK balances come
+  from the server's own receipts.

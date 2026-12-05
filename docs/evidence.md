@@ -36,3 +36,13 @@ BLOCKED: no `DATABASE_URL` and no Hedera credentials are configured, so nothing 
 No entries yet. The Shark's funding, trades, offers and HCS messages, the bots' accounts and the
 game's HCS log were exercised only against a fake gateway in tests. Every testnet step is BLOCKED:
 no `.env.local` (Hedera credentials, `DATABASE_URL`) is configured, so nothing was submitted.
+
+## Phase 3 (2026-12-05)
+
+### Hedera testnet
+
+No entries yet. Locks (freeze, long-term scheduled unfreeze, the server-timer fallback), the
+round-end payouts from POT, the fee-schedule waiver and restore, the `lock` / `unlock` /
+`round_payouts` / `round_end` HCS messages and the mirror reconciliation were exercised only
+against a fake gateway in tests. `pnpm e2e` and every other testnet step are BLOCKED: no
+`.env.local` (Hedera credentials, `DATABASE_URL`) is configured, so nothing was submitted.
