@@ -1,26 +1,44 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { gameStore, useGame } from './lib/stream.ts';
+import { Join } from './pages/Join.tsx';
+import { Play } from './pages/Play.tsx';
 
-type Health = { ok: boolean; db: string } | 'unreachable' | null;
-
-/** Phase 0 shell. The join screen and game UI arrive in Phase 1. */
+/**
+ * Routes by session: no player → Join (/), a player → Play (/play). The
+ * session cookie restores the player after a reload; the SSE stream keeps
+ * the page live.
+ */
 export function App() {
-  const [health, setHealth] = useState<Health>(null);
+  const { state, connection, skewMs } = useGame();
 
   useEffect(() => {
-    fetch('/api/health')
-      .then((res) => res.json() as Promise<{ ok: boolean; db: string }>)
-      .then(setHealth)
-      .catch(() => setHealth('unreachable'));
+    gameStore.connect();
   }, []);
 
+  const me = state?.me ?? null;
+  useEffect(() => {
+    const path = me ? '/play' : '/';
+    if (window.location.pathname !== path) window.history.replaceState(null, '', path);
+  }, [me]);
+
+  if (!state) {
+    return (
+      <main className="flex min-h-screen items-center justify-center text-slate-300">
+        {connection === 'reconnecting' ? 'Cannot reach the game server. Retrying…' : 'Loading…'}
+      </main>
+    );
+  }
+
   return (
-    <main className="mx-auto max-w-xl px-4 py-16 text-slate-900">
-      <h1 className="text-3xl font-bold">Shark Bluff</h1>
-      <p className="mt-2 text-slate-600">The shark bluffs. Hold, and the sellers pay you.</p>
-      <p className="mt-8 text-sm text-slate-500">
-        Phase 0 scaffold. Server:{' '}
-        {health === null ? 'checking...' : health === 'unreachable' ? 'not running' : `ok, database ${health.db}`}
-      </p>
-    </main>
+    <>
+      {connection === 'reconnecting' && (
+        <p className="bg-amber-500/20 py-1 text-center text-xs text-amber-200">Connection lost. Reconnecting…</p>
+      )}
+      {me ? (
+        <Play state={state} me={me} skewMs={skewMs} />
+      ) : (
+        <Join chainConfigured={state.chain.configured} onJoined={() => gameStore.reconnect()} />
+      )}
+    </>
   );
 }
