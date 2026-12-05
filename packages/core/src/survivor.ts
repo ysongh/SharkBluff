@@ -37,11 +37,21 @@ export function checkCrash(
   if (tracker.lastEndMs != null && now.atMs < tracker.lastEndMs + params.cooldownSeconds * 1000) {
     return { start: false };
   }
+  // The price is a step function: it stays at a trade's price until the next
+  // trade. So the window's max includes the price in effect when it opened
+  // (the last point before `since`), not only the points inside it.
   const since = now.atMs - params.lookbackSeconds * 1000;
   let peak = now.price;
+  let inEffectAtStart: PricePoint | null = null;
   for (const point of history) {
-    if (point.atMs >= since && point.atMs <= now.atMs && point.price > peak) peak = point.price;
+    if (point.atMs > now.atMs) continue;
+    if (point.atMs < since) {
+      if (!inEffectAtStart || point.atMs >= inEffectAtStart.atMs) inEffectAtStart = point;
+      continue;
+    }
+    if (point.price > peak) peak = point.price;
   }
+  if (inEffectAtStart && inEffectAtStart.price > peak) peak = inEffectAtStart.price;
   if (peak <= 0n) return { start: false };
   // drop >= pct  <=>  price·100 <= peak·(100 − pct), all in integers
   const pct = BigInt(Math.round(params.dropPct * 100));

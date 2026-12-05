@@ -21,9 +21,23 @@ test('a crash starts at an 8% drop from the trailing 60 s max', () => {
 });
 
 test('prices older than the lookback window do not count', () => {
-  const history = [{ atMs: 0, price: 1_000_000n }];
+  // A peak that was replaced before the window opened is ignored.
+  const history = [
+    { atMs: 0, price: 1_000_000n },
+    { atMs: 500, price: 950_000n },
+  ];
   assert.equal(checkCrash(history, { atMs: 61_000, price: 900_000n }, PARAMS, IDLE).start, false);
   assert.equal(checkCrash(history, { atMs: 60_000, price: 900_000n }, PARAMS, IDLE).start, true);
+});
+
+test('the price in effect when the window opens counts (prices are a step function)', () => {
+  // No trade for 61 s: the price was still 1,000,000 when the 60 s window opened.
+  const history = [{ atMs: 0, price: 1_000_000n }];
+  const crash = checkCrash(history, { atMs: 61_000, price: 900_000n }, PARAMS, IDLE);
+  assert.equal(crash.start, true);
+  if (crash.start) assert.equal(crash.peak, 1_000_000n);
+  // Points after `now` are ignored.
+  assert.equal(checkCrash([{ atMs: 70_000, price: 5_000_000n }], { atMs: 61_000, price: 900_000n }, PARAMS, IDLE).start, false);
 });
 
 test('one crash at a time, then a cooldown after it closes', () => {

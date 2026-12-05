@@ -5,6 +5,7 @@ export * from './locks.ts';
 export * from './offers.ts';
 export * from './payout.ts';
 export * from './points.ts';
+export * from './shark.ts';
 export * from './snapshots.ts';
 export * from './survivor.ts';
 export type * from './types.ts';

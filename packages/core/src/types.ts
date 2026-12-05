@@ -53,6 +53,54 @@ export interface MeState extends PlayerInfo {
   pointsAtMs: DecimalString;
   pointsPerSecond: DecimalString;
   locked: { untilMs: DecimalString; tier: LockTier } | null;
+  /** Open Shark offers to this player (PRP §6). */
+  offers: OfferInfo[];
+}
+
+export interface OfferInfo {
+  id: string;
+  diam: DecimalString;
+  /** Per whole DIAM. */
+  priceHbar: DecimalString;
+  /** What the player receives for all of it. */
+  totalHbar: DecimalString;
+  /** The 20% exit tax POT takes out of the DIAM sent. */
+  taxDiam: DecimalString;
+  expiresMs: DecimalString;
+}
+
+export type SharkFeedKind = 'fund' | 'plan' | 'dump' | 'buy' | 'rumor' | 'offer' | 'reveal' | 'wait';
+
+export interface SharkFeedEntry {
+  id: string;
+  atMs: DecimalString;
+  kind: SharkFeedKind;
+  text: string;
+  /** The Hedera transaction behind it: a trade, or the HCS message that logged it. */
+  txId: string | null;
+  txUrl: string | null;
+}
+
+export interface SharkInfo {
+  accountId: string;
+  accountUrl: string;
+  mode: 'scripted' | 'llm';
+  hbar: DecimalString;
+  diam: DecimalString;
+  /** Signed: HBAR_now + tokens × p_now − baseline. */
+  pnlHbar: DecimalString;
+  baselineHbar: DecimalString | null;
+  /** Newest first. */
+  feed: SharkFeedEntry[];
+}
+
+export interface EventsInfo {
+  topicId: string | null;
+  topicUrl: string | null;
+  /** PRP §4.6: the times stay hidden; only the commit's prefix is shown until round end. */
+  snapshot: { commitPrefix: string; total: number; fired: number; revealed: boolean } | null;
+  /** PRP §4.7: the open crash window, if any. */
+  crash: { startMs: DecimalString; endsAtMs: DecimalString; dropPct: string } | null;
 }
 
 export interface RoundInfo {
@@ -80,8 +128,9 @@ export interface ChartPoint {
 
 export interface TradeEntry {
   id: string;
-  kind: 'buy' | 'sell';
-  playerId: string;
+  /** 'offer': a player accepted a Shark offer. Shark trades are 'buy'/'sell' with playerId null. */
+  kind: 'buy' | 'sell' | 'offer';
+  playerId: string | null;
   handle: string;
   diam: DecimalString;
   hbar: DecimalString;
@@ -110,6 +159,8 @@ export interface GameState {
   trades: TradeEntry[];
   leaderboard: LeaderboardRow[];
   me: MeState | null;
+  shark: SharkInfo | null;
+  events: EventsInfo;
   rules: { forfeitMode: ForfeitMode; minHoldDiam: DecimalString; roundSeconds: number };
 }
 
@@ -122,6 +173,8 @@ export interface StateDiff {
   trade?: TradeEntry;
   leaderboard?: LeaderboardRow[];
   me?: MeState | null;
+  shark?: SharkInfo | null;
+  events?: EventsInfo;
 }
 
 export interface BuyRequest {
@@ -146,7 +199,7 @@ export interface SellPreview {
 }
 
 export interface TradeResult {
-  kind: 'buy' | 'sell';
+  kind: 'buy' | 'sell' | 'offer_accept';
   txId: string;
   txUrl: string;
   diam: DecimalString;
