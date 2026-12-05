@@ -21,3 +21,10 @@ Read-only check (S5 part A, no transaction): `ur.integration-tests.eth` resolved
 (`0xeeeeeeee14d718c2b47d9923deab1335e144eeee`, as configured in viem 2.58.8) at block 12267163
 (final Phase 0 run; also at block 12267148 in an earlier run).
 ENS publishes this name as the ENSv2-readiness check (docs.ens.domains/web/ensv2-readiness).
+
+## Phase 1 (2026-12-04)
+
+### Hedera testnet
+
+No entries yet. `pnpm check:core-loop` (one real join, buy and sell through the server) is
+BLOCKED: no `DATABASE_URL` and no Hedera credentials are configured, so nothing was submitted.

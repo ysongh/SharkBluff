@@ -19,6 +19,11 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
    to `.env.local`. It is idempotent and never prints keys.
 4. `pnpm db:migrate`, then `pnpm db:check`.
 5. Spikes: `pnpm spike:s1` … `pnpm spike:s6` (exit code 0 PASS, 1 FAIL, 2 BLOCKED).
+6. Play locally: `pnpm dev`, open http://localhost:5173, pick a handle. Points accrue only during a
+   round; start one with
+   `curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"seconds":600}' http://127.0.0.1:8787/api/admin/round/start`.
+7. `pnpm check:core-loop`: one real join, buy and sell on testnet through the server; prints the
+   tx IDs and the measured join latency. It keeps its test player (handle `p1-…`).
 
 ## Supabase connection setup
 
@@ -62,9 +67,17 @@ database. The server needs no persistent volume.
 | `pnpm run setup` | Creates the testnet accounts, token and topic; writes `.env.local` |
 | `pnpm spike:s1` … `pnpm spike:s6` | Phase 0 spikes |
 | `pnpm db:migrate` / `pnpm db:check` | Apply migrations / check the database |
+| `pnpm check:core-loop` | Phase 1 testnet check: join, buy, sell through the real server |
 
 ## Known limitations
 
 - Phase 0 spikes have not yet run on testnet (credentials pending); VERIFY results and any
   fallbacks will be recorded here.
 - Custodial testnet accounts: the server holds player keys (encrypted). Testnet only, no real funds.
+- Phase 1 (core loop) was built before the Phase 0 spikes ran, on the owner's instruction. The sell
+  path assumes VERIFY S1 (a player-sent transfer is taxed 20% to POT): every sell checks the
+  record and logs `taxMismatch` in the ledger if the network assessed something else.
+- Trades run one at a time (one server instance), so each is priced on the latest supply. Expect
+  a few seconds per trade while Hedera reaches consensus.
+- Rounds in Phase 1 only start (admin) and stop accruing at their end; payouts, the fee waiver and
+  the cash-out window arrive in Phase 3. ENS names are shown as pending until Phase 4.
