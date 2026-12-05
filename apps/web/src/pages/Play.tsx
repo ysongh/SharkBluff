@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import type { GameState, MeState } from '@shark-bluff/core';
 import { EventsBar } from '../components/EventsBar.tsx';
 import { Leaderboard, TradeFeed } from '../components/Leaderboard.tsx';
+import { LockPanel } from '../components/LockPanel.tsx';
 import { MyPanel } from '../components/MyPanel.tsx';
 import { Offers } from '../components/Offers.tsx';
 import { PriceChart } from '../components/PriceChart.tsx';
+import { RoundEnd, TipBanner } from '../components/RoundEnd.tsx';
 import { SharkPanel } from '../components/SharkPanel.tsx';
 import { TradeBox } from '../components/TradeBox.tsx';
 import { clock, short } from '../lib/format.ts';
@@ -21,6 +23,8 @@ export function Play({ state, me, skewMs }: { state: GameState; me: MeState; ske
       </header>
 
       <Welcome me={me} />
+      {me.tip && <TipBanner tip={me.tip} />}
+      <RoundEnd state={state} me={me} skewMs={skewMs} />
       <EventsBar events={state.events} skewMs={skewMs} />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1.6fr_1fr]">
@@ -32,7 +36,8 @@ export function Play({ state, me, skewMs }: { state: GameState; me: MeState; ske
         <div className="space-y-4">
           <Offers offers={me.offers} skewMs={skewMs} />
           <MyPanel me={me} round={state.round} skewMs={skewMs} />
-          <TradeBox me={me} />
+          <TradeBox me={me} round={state.round} taxWaived={state.market.taxWaived} />
+          <LockPanel me={me} state={state} skewMs={skewMs} />
           <Leaderboard rows={state.leaderboard} meId={me.playerId} />
         </div>
       </div>
@@ -91,6 +96,14 @@ function RoundBadge({ state, skewMs }: { state: GameState; skewMs: number }) {
   }, []);
   const round = state.round;
   const left = round ? Number(round.endMs) - (now - skewMs) : 0;
+  if (round?.status === 'cashout') {
+    const cashout = round.cashoutEndsMs ? Number(round.cashoutEndsMs) - (now - skewMs) : 0;
+    return (
+      <p className="rounded-full bg-amber-500/20 px-3 py-1 text-sm font-bold text-amber-200">
+        Round {round.id} over · {cashout > 0 ? `tax-free cash-out ${clock(cashout)}` : 'settling'}
+      </p>
+    );
+  }
   if (!round || round.status !== 'live' || left <= 0) {
     return (
       <p className="rounded-full bg-slate-700 px-3 py-1 text-xs text-slate-200">

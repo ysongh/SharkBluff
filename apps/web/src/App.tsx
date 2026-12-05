@@ -2,14 +2,20 @@ import { useEffect } from 'react';
 import { gameStore, useGame } from './lib/stream.ts';
 import { Join } from './pages/Join.tsx';
 import { Play } from './pages/Play.tsx';
+import { Verify } from './pages/Verify.tsx';
+
+/** /verify/:roundId (or /verify for the latest round): the public Verify page (PRP §4.9). */
+const VERIFY_PATH = /^\/verify(?:\/(\d{1,18}))?\/?$/;
 
 /**
  * Routes by session: no player → Join (/), a player → Play (/play). The
  * session cookie restores the player after a reload; the SSE stream keeps
- * the page live.
+ * the page live. /verify works for anyone.
  */
 export function App() {
   const { state, connection, skewMs } = useGame();
+  const verify = VERIFY_PATH.exec(window.location.pathname);
+  const onVerify = verify != null;
 
   useEffect(() => {
     gameStore.connect();
@@ -17,9 +23,12 @@ export function App() {
 
   const me = state?.me ?? null;
   useEffect(() => {
+    if (onVerify) return;
     const path = me ? '/play' : '/';
     if (window.location.pathname !== path) window.history.replaceState(null, '', path);
-  }, [me]);
+  }, [me, onVerify]);
+
+  if (verify && (verify[1] || state)) return <Verify roundId={verify[1] ?? state?.round?.id ?? null} />;
 
   if (!state) {
     return (

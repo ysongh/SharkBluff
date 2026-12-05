@@ -29,7 +29,6 @@ export function MyPanel({ me, round, skewMs }: { me: MeState; round: RoundInfo |
         />
         <Stat label="Points" value={points.toLocaleString(undefined, { maximumFractionDigits: 1 })} accent />
       </div>
-      {me.locked && <p className="mt-3 text-sm text-sky-300">Locked ({me.locked.tier}) until {new Date(Number(me.locked.untilMs)).toLocaleTimeString()}</p>}
     </section>
   );
 }

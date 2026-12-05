@@ -1,11 +1,11 @@
 import { useRef, useState, type FormEvent } from 'react';
-import type { MeState, SellPreview, TradeResult } from '@shark-bluff/core';
+import type { MeState, RoundInfo, SellPreview, TradeResult } from '@shark-bluff/core';
 import { ApiError, api, isPending, type Pending } from '../lib/api.ts';
 import { newRequestId, short } from '../lib/format.ts';
 
 type Notice = { kind: 'ok' | 'error' | 'pending'; text: string; url?: string };
 
-export function TradeBox({ me }: { me: MeState }) {
+export function TradeBox({ me, round, taxWaived }: { me: MeState; round: RoundInfo | null; taxWaived: boolean }) {
   const [tab, setTab] = useState<'buy' | 'sell'>('buy');
   const [hbar, setHbar] = useState('1');
   const [tokens, setTokens] = useState('');
@@ -61,6 +61,9 @@ export function TradeBox({ me }: { me: MeState }) {
   }
 
   const held = Number(me.balance.diam);
+  // PRP §4.9: after a round ends, buying waits for the next round; selling opens tax-free in the cash-out window.
+  const cashout = round?.status === 'cashout';
+  const locked = me.locked != null;
   const tabClass = (t: string) =>
     `flex-1 rounded-lg py-2 text-sm font-bold ${tab === t ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-200'}`;
 
@@ -93,8 +96,11 @@ export function TradeBox({ me }: { me: MeState }) {
               </button>
             ))}
           </div>
-          <button disabled={busy} className="w-full rounded-lg bg-emerald-500 py-2 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50">
-            {busy ? 'Settling on Hedera…' : 'Buy DIAM'}
+          <button
+            disabled={busy || cashout || locked}
+            className="w-full rounded-lg bg-emerald-500 py-2 font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {busy ? 'Settling on Hedera…' : cashout ? 'Buying reopens next round' : locked ? 'Locked: frozen on Hedera' : 'Buy DIAM'}
           </button>
         </form>
       ) : (
@@ -120,8 +126,19 @@ export function TradeBox({ me }: { me: MeState }) {
               </button>
             ))}
           </div>
-          <button disabled={busy || !tokens} className="w-full rounded-lg bg-rose-500 py-2 font-bold text-white hover:bg-rose-400 disabled:opacity-50">
-            {busy ? 'Settling on Hedera…' : 'Sell DIAM'}
+          <button
+            disabled={busy || !tokens || locked || (cashout && !taxWaived)}
+            className="w-full rounded-lg bg-rose-500 py-2 font-bold text-white hover:bg-rose-400 disabled:opacity-50"
+          >
+            {busy
+              ? 'Settling on Hedera…'
+              : locked
+                ? 'Locked: frozen on Hedera'
+                : cashout
+                  ? taxWaived
+                    ? 'Sell DIAM tax-free'
+                    : 'Cash-out opens in a moment'
+                  : 'Sell DIAM'}
           </button>
         </form>
       )}

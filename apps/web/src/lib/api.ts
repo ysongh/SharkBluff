@@ -1,4 +1,4 @@
-import type { GameState, JoinResponse, SellPreview, TradeResult } from '@shark-bluff/core';
+import type { GameState, JoinResponse, LockResult, LockTier, SellPreview, TradeResult, VerifyResponse } from '@shark-bluff/core';
 
 /** Empty in development and behind the Netlify proxy: /api is same-origin, so the session cookie is first-party. */
 export const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
@@ -50,6 +50,8 @@ export const api = {
   sell: (tokens: string, requestId: string) => request<TradeResult | Pending>('POST', '/api/sell', { tokens, requestId }),
   acceptOffer: (id: string) => request<TradeResult | Pending>('POST', `/api/offers/${encodeURIComponent(id)}/accept`, {}),
   declineOffer: (id: string) => request<{ ok: true }>('POST', `/api/offers/${encodeURIComponent(id)}/decline`, {}),
+  lock: (tier: LockTier) => request<LockResult | Pending>('POST', '/api/lock', { tier }),
+  verify: (roundId: string) => request<VerifyResponse>('GET', `/api/rounds/${encodeURIComponent(roundId)}/verify`),
 };
 
-export const isPending = (r: TradeResult | Pending): r is Pending => 'status' in r && r.status === 'pending';
+export const isPending = (r: TradeResult | LockResult | Pending): r is Pending => 'status' in r && r.status === 'pending';

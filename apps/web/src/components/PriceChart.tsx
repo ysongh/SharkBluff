@@ -35,7 +35,7 @@ export function PriceChart({ points, market }: { points: ChartPoint[]; market: M
           <dd className="text-sm font-semibold text-slate-100">{short(market.circulatingDiam)} DIAM</dd>
         </div>
         <div>
-          <dt>Pot (exit tax {Math.round((market.tax.num / market.tax.den) * 100)}%)</dt>
+          <dt>{market.taxWaived ? 'Pot (exit tax off: cash-out)' : `Pot (exit tax ${Math.round((market.tax.num / market.tax.den) * 100)}%)`}</dt>
           <dd className="text-sm font-semibold text-amber-300">{short(market.potDiam)} DIAM</dd>
         </div>
         <div>
