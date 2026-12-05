@@ -19,6 +19,9 @@ export interface Tax {
   den: bigint;
 }
 
+/** PRP §4.9: during the cash-out window the token carries no custom fee. */
+export const NO_TAX: Tax = { num: 0n, den: 1n };
+
 /** From the env form (§13: P0 = 0.01 HBAR, K = 2e-7 HBAR) to exact tinybar ratios. */
 export function curveParamsFromHbar(p0Hbar: string, kHbar: string): CurveParams {
   const toTinybars = (value: string): Ratio => {

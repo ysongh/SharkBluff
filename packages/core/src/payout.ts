@@ -2,6 +2,8 @@
  * PRP §4.9 round-end payout: POT's DIAM is split pro rata by final points in
  * integer units (rounded down); the remainder goes to the top scorer.
  */
+import { commitHash } from './snapshots.ts';
+
 export interface Score {
   playerId: string;
   /** Final points, in millipoints. */
@@ -30,6 +32,31 @@ export function splitPot(potUnits: bigint, scores: readonly Score[]): Allocation
   });
   allocations[top]!.units += remainder;
   return allocations.filter((a) => a.units > 0n);
+}
+
+/**
+ * One payout line exactly as posted on HCS (`round_payouts`): player ID,
+ * Hedera account, final points in millipoints, DIAM units paid. Lines are in
+ * ascending player-ID order, the order `splitPot` received the scores in.
+ */
+export type PayoutLine = [playerId: string, accountId: string, pointsMp: string, units: string];
+
+/**
+ * §4.9 `round_end` carries this hash of the whole payout list, so anyone can
+ * check the posted lines (and recompute the split from points and pot).
+ */
+export const payoutHash = (p: { roundId: string; potUnits: bigint; lines: readonly PayoutLine[] }): string =>
+  commitHash({ roundId: p.roundId, potUnits: p.potUnits.toString(), lines: p.lines });
+
+/** True if every line's units are exactly the pro-rata split of the pot by the lines' points. */
+export function payoutLinesMatchSplit(potUnits: bigint, lines: readonly PayoutLine[]): boolean {
+  const expected = new Map(
+    splitPot(
+      potUnits,
+      lines.map(([playerId, , pointsMp]) => ({ playerId, points: BigInt(pointsMp) })),
+    ).map((a) => [a.playerId, a.units]),
+  );
+  return lines.every(([playerId, , , units]) => (expected.get(playerId) ?? 0n) === BigInt(units));
 }
 
 /** Splits payouts into transfers that fit the transfer-list limit (VERIFY S6). */

@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LOYAL_STREAK_MULTIPLIER,
   clampBuyTinybars,
   clampDumpUnits,
+  isLoyal,
   planCommit,
   sharkBaseline,
   sharkPnl,
+  tipText,
   topUp,
   valueTinybars,
   verifyPlanReveal,
@@ -55,4 +58,14 @@ test('plan commit/reveal: the revealed plan must hash to the commit', () => {
   assert.equal(verifyPlanReveal(commit, { ...plan, intent: 'real_exit' }), false);
   assert.equal(verifyPlanReveal(commit, { ...plan, horizonSeconds: 91 }), false);
   assert.throws(() => planCommit({ ...plan, salt: 'nope' }), RangeError);
+});
+
+test('loyal-holder tips: streak multiplier >= 2.0, with the exact PRP §4.8 text', () => {
+  assert.equal(LOYAL_STREAK_MULTIPLIER, 200);
+  assert.equal(isLoyal(150), false);
+  assert.equal(isLoyal(200), true);
+  assert.equal(isLoyal(300), true);
+  assert.equal(tipText('shakeout', 44.6), 'Shark shakeout — it plans to buy back within ~45s');
+  assert.equal(tipText('shakeout', -3), 'Shark shakeout — it plans to buy back within ~0s');
+  assert.equal(tipText('real_exit', 60), 'Shark real exit');
 });

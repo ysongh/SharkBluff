@@ -56,3 +56,14 @@ export function planCommit(plan: SharkPlan): string {
 
 export const verifyPlanReveal = (commit: string, plan: SharkPlan): boolean =>
   isSalt(plan.salt) && planCommit(plan) === commit.toLowerCase();
+
+/** §4.8: players whose streak multiplier is at least 2.0 count as loyal holders. */
+export const LOYAL_STREAK_MULTIPLIER = 200;
+
+export const isLoyal = (streakMultiplier: number): boolean => streakMultiplier >= LOYAL_STREAK_MULTIPLIER;
+
+/** §4.8: the exact tip a loyal holder receives when a planned action runs. */
+export function tipText(intent: PlanIntent, buybackInSeconds: number): string {
+  if (intent === 'real_exit') return 'Shark real exit';
+  return `Shark shakeout — it plans to buy back within ~${Math.max(0, Math.round(buybackInSeconds))}s`;
+}

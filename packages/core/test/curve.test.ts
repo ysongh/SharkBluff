@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  NO_TAX,
   buyCost,
   curveArea,
   curveParamsFromHbar,
@@ -151,4 +152,12 @@ test('out-of-range inputs are rejected', () => {
   assert.throws(() => buyCost(C, 0n, -1n), RangeError);
   assert.throws(() => sellRefund(C, 100n, 101n), RangeError);
   assert.equal(maxUnitsForBudget(C, 0n, 0n), 0n);
+});
+
+test('cash-out window: with NO_TAX a sell pays no tax and HOUSE receives every token', () => {
+  const sell = quoteSell(C, { circulatingUnits: 10_000n, units: 1_000n, tax: NO_TAX });
+  assert.equal(sell.taxUnits, 0n);
+  assert.equal(sell.houseReceivesUnits, 1_000n);
+  assert.equal(sell.refundTinybars, sellRefund(C, 10_000n, 1_000n));
+  assert.ok(sell.refundTinybars > quoteSell(C, { circulatingUnits: 10_000n, units: 1_000n, tax: TAX }).refundTinybars);
 });
