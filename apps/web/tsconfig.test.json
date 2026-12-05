@@ -4,5 +4,5 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["src/lib/verify.ts", "test/**/*.ts"]
+  "include": ["src/lib/verify.ts", "src/lib/badges.ts", "test/**/*.ts"]
 }

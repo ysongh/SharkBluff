@@ -1,7 +1,8 @@
-# Netlify site with base directory apps/web. Deployment is Phase 4; the /api
-# proxy to the Fastify server (keeps the session cookie first-party) is added then.
+# Netlify site with base directory apps/web. Set API_ORIGIN (the game server's
+# https origin) in the site's environment: the build writes dist/_redirects so
+# /api is proxied to the server and the session cookie stays first-party.
 [build]
-  command = "pnpm build"
+  command = "pnpm build && node scripts/netlify-redirects.mjs"
   publish = "dist"
 
 [[redirects]]

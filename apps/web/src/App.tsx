@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { gameStore, useGame } from './lib/stream.ts';
 import { Join } from './pages/Join.tsx';
 import { Play } from './pages/Play.tsx';
+import { SharkProfile } from './pages/SharkProfile.tsx';
 import { Verify } from './pages/Verify.tsx';
 
 /** /verify/:roundId (or /verify for the latest round): the public Verify page (PRP §4.9). */
@@ -15,7 +16,8 @@ const VERIFY_PATH = /^\/verify(?:\/(\d{1,18}))?\/?$/;
 export function App() {
   const { state, connection, skewMs } = useGame();
   const verify = VERIFY_PATH.exec(window.location.pathname);
-  const onVerify = verify != null;
+  const onShark = /^\/shark\/?$/.test(window.location.pathname);
+  const onVerify = verify != null || onShark;
 
   useEffect(() => {
     gameStore.connect();
@@ -29,6 +31,7 @@ export function App() {
   }, [me, onVerify]);
 
   if (verify && (verify[1] || state)) return <Verify roundId={verify[1] ?? state?.round?.id ?? null} />;
+  if (onShark && state) return <SharkProfile state={state} />;
 
   if (!state) {
     return (

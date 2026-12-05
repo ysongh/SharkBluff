@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { GameState, MeState } from '@shark-bluff/core';
+import { EnsBadges } from '../components/EnsBadges.tsx';
 import { EventsBar } from '../components/EventsBar.tsx';
 import { Leaderboard, TradeFeed } from '../components/Leaderboard.tsx';
 import { LockPanel } from '../components/LockPanel.tsx';
@@ -22,7 +23,7 @@ export function Play({ state, me, skewMs }: { state: GameState; me: MeState; ske
         <RoundBadge state={state} skewMs={skewMs} />
       </header>
 
-      <Welcome me={me} />
+      <Welcome me={me} ensWrites={state.ens.writes} />
       {me.tip && <TipBanner tip={me.tip} />}
       <RoundEnd state={state} me={me} skewMs={skewMs} />
       <EventsBar events={state.events} skewMs={skewMs} />
@@ -46,7 +47,7 @@ export function Play({ state, me, skewMs }: { state: GameState; me: MeState; ske
 }
 
 /** The join confirmation: handle, Hedera account, initial funding and Hashscan links. */
-function Welcome({ me }: { me: MeState }) {
+function Welcome({ me, ensWrites }: { me: MeState; ensWrites: boolean }) {
   return (
     <section className="mt-4 rounded-2xl bg-sky-500/10 p-4 text-sm text-slate-200 ring-1 ring-sky-400/30">
       {me.status === 'ready' ? (
@@ -70,9 +71,11 @@ function Welcome({ me }: { me: MeState }) {
               )
             </>
           )}
-          . ENS name: {me.ens.name ? <span className="font-mono">{me.ens.name}</span> : '—'}{' '}
-          <span className="text-amber-300">({me.ens.status === 'pending' ? 'registration pending' : 'not configured'})</span>
+          .
         </p>
+      ) : null}
+      {me.status === 'ready' ? (
+        <EnsBadges me={me} writes={ensWrites} />
       ) : (
         <p>
           Creating your Hedera account for <strong>{me.handle}</strong>… The network has not confirmed it yet; this page

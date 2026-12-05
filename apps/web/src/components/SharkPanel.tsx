@@ -10,9 +10,14 @@ export function SharkPanel({ shark }: { shark: SharkInfo }) {
     <section className="rounded-2xl bg-rose-950/40 p-4 ring-1 ring-rose-400/30">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-rose-200">🦈 The Shark — your adversary</h2>
-        <a href={shark.accountUrl} target="_blank" rel="noreferrer" className="font-mono text-xs text-rose-200 underline">
-          {shark.accountId}
-        </a>
+        <span className="flex gap-3 text-xs">
+          <a href="/shark" className="text-rose-200 underline">
+            {shark.ensName ?? 'Profile'}
+          </a>
+          <a href={shark.accountUrl} target="_blank" rel="noreferrer" className="font-mono text-rose-200 underline">
+            {shark.accountId}
+          </a>
+        </span>
       </div>
       <p className="mt-1 text-xs text-rose-100/70">
         It bluffs: it dumps, spreads in-game rumors and makes tempting offers so you sell. Every plan is committed to Hedera before it acts.
