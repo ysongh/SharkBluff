@@ -101,6 +101,8 @@ export interface ReceiptLookup {
   accountId: string | null;
   /** Set for a successful HCS message. */
   topicSequenceNumber?: string | null;
+  /** Set for a successful ScheduleCreate. */
+  scheduleId?: string | null;
 }
 
 /**
@@ -120,6 +122,7 @@ export async function lookupReceipt(client: Client, txId: string): Promise<Recei
       status,
       accountId: receipt.accountId?.toString() ?? null,
       topicSequenceNumber: receipt.topicSequenceNumber?.toString() ?? null,
+      scheduleId: receipt.scheduleId?.toString() ?? null,
     };
   } catch (err) {
     if (

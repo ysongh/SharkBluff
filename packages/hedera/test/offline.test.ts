@@ -13,7 +13,10 @@ import {
   ScheduleCreateTransaction,
   Timestamp,
   TokenCreateTransaction,
+  TokenFeeScheduleUpdateTransaction,
+  TokenFreezeTransaction,
   TokenSupplyType,
+  TokenUnfreezeTransaction,
   Transaction,
   TransactionId,
   TransferTransaction,
@@ -22,12 +25,17 @@ import {
   DIAM,
   buildAccountCreate,
   buildDiamTokenCreate,
+  buildFeeScheduleUpdate,
+  buildFreeze,
   buildScheduledUnfreeze,
   buildTransfer,
+  buildUnfreeze,
   exitTaxFees,
   fanOut,
+  fromMirrorTxId,
   parsePrivateKey,
   toMirrorTxId,
+  tokenMovements,
 } from '../src/index.ts';
 
 const HOUSE = '0.0.1001';
@@ -231,4 +239,71 @@ test('HCS messages: one chunk to the deployment topic; oversize messages are ref
   assert.equal(parsed.topicId?.toString(), '0.0.4242');
   assert.equal(new TextDecoder().decode(parsed.message!), message);
   assert.throws(() => buildTopicMessage('0.0.4242', 'x'.repeat(HCS_MAX_MESSAGE_BYTES + 1)), RangeError);
+});
+
+test('fee schedule updates: an empty list clears the exit tax; the restore carries the 20% fee to POT', () => {
+  const cleared = roundTrip(buildFeeScheduleUpdate(TOKEN, []));
+  assert.ok(cleared instanceof TokenFeeScheduleUpdateTransaction);
+  assert.equal(cleared.tokenId?.toString(), TOKEN);
+  assert.equal(cleared.customFees.length, 0);
+  const restored = roundTrip(buildFeeScheduleUpdate(TOKEN, exitTaxFees({ collectorId: POT, numerator: 1, denominator: 5 })));
+  assert.ok(restored instanceof TokenFeeScheduleUpdateTransaction);
+  const fee = restored.customFees[0];
+  assert.ok(fee instanceof CustomFractionalFee);
+  assert.equal(fee.feeCollectorAccountId?.toString(), POT);
+  assert.equal(fee.numerator?.toNumber(), 1);
+  assert.equal(fee.denominator?.toNumber(), 5);
+});
+
+test('freeze and unfreeze target one account relationship with DIAM', () => {
+  const freeze = roundTrip(buildFreeze(TOKEN, PLAYER));
+  assert.ok(freeze instanceof TokenFreezeTransaction);
+  assert.equal(freeze.tokenId?.toString(), TOKEN);
+  assert.equal(freeze.accountId?.toString(), PLAYER);
+  const unfreeze = roundTrip(buildUnfreeze(TOKEN, PLAYER));
+  assert.ok(unfreeze instanceof TokenUnfreezeTransaction);
+  assert.equal(unfreeze.accountId?.toString(), PLAYER);
+});
+
+test('mirror IDs convert back to the SDK form, including scheduled transactions', () => {
+  assert.equal(fromMirrorTxId('0.0.5-1700000000-000000123'), '0.0.5@1700000000.000000123');
+  assert.equal(fromMirrorTxId('0.0.5-1700000000-123', true), '0.0.5@1700000000.000000123?scheduled');
+  assert.equal(toMirrorTxId(fromMirrorTxId('0.0.5-1700000000-000000123')), '0.0.5-1700000000-000000123');
+  assert.throws(() => fromMirrorTxId('0.0.5@1700000000.1'), /not a mirror transaction ID/);
+});
+
+test('token movements: the net change of one account per successful transaction', () => {
+  const page = {
+    transactions: [
+      {
+        transaction_id: '0.0.7-1700000100-000000001',
+        consensus_timestamp: '1700000101.000000001',
+        result: 'SUCCESS',
+        token_transfers: [
+          { token_id: TOKEN, account: PLAYER, amount: -1000 },
+          { token_id: TOKEN, account: HOUSE, amount: 800 },
+          { token_id: TOKEN, account: POT, amount: 200 },
+        ],
+      },
+      {
+        transaction_id: '0.0.7-1700000090-000000002',
+        consensus_timestamp: '1700000091.000000002',
+        result: 'INSUFFICIENT_TOKEN_BALANCE',
+        token_transfers: [{ token_id: TOKEN, account: PLAYER, amount: -5 }],
+      },
+      { transaction_id: '0.0.7-1700000080-000000003', consensus_timestamp: '1700000081.000000003', result: 'SUCCESS' },
+      {
+        transaction_id: '0.0.7-1700000070-000000004',
+        consensus_timestamp: '1700000071.000000004',
+        result: 'SUCCESS',
+        scheduled: true,
+        token_transfers: [{ token_id: TOKEN, account: PLAYER, amount: '250' }],
+      },
+    ],
+  };
+  assert.deepEqual(tokenMovements(page, PLAYER, TOKEN), [
+    { txId: '0.0.7@1700000100.000000001', consensusTs: '1700000101.000000001', units: -1000n },
+    { txId: '0.0.7@1700000070.000000004?scheduled', consensusTs: '1700000071.000000004', units: 250n },
+  ]);
+  assert.deepEqual(tokenMovements(page, HOUSE, '0.0.9999'), []);
 });

@@ -41,3 +41,13 @@ export function toMirrorTxId(txId: string): string {
   const id = `${account}-${seconds}-${(nanos ?? '0').padStart(9, '0')}`;
   return scheduled ? `${id}?scheduled=true` : id;
 }
+
+const MIRROR_TX_ID = /^(\d+\.\d+\.\d+)-(\d+)-(\d+)$/;
+
+/** The mirror REST form '0.0.5-1700000000-000000123' back to the SDK form (scheduled: '?scheduled'). */
+export function fromMirrorTxId(mirrorId: string, scheduled = false): string {
+  const match = MIRROR_TX_ID.exec(mirrorId);
+  if (!match) throw new Error(`not a mirror transaction ID: '${mirrorId}'`);
+  const [, account, seconds, nanos] = match;
+  return `${account}@${seconds}.${(nanos ?? '0').padStart(9, '0')}${scheduled ? '?scheduled' : ''}`;
+}
