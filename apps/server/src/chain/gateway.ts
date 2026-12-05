@@ -5,15 +5,22 @@
  */
 import {
   assessedFees,
+  buildFeeScheduleUpdate,
+  buildFreeze,
+  buildScheduledUnfreeze,
   buildTopicMessage,
   buildTransfer,
+  buildUnfreeze,
   closeClients,
   createAccount,
   createClient,
+  exitTaxFees,
   generateCustodialKey,
   hbarBalance,
   lookupReceipt,
+  mirrorSchedule,
   mirrorTokenBalance,
+  mirrorTokenMovements,
   mirrorTransaction,
   newTransactionId,
   parsePrivateKey,
@@ -25,11 +32,13 @@ import {
   type Move,
   type PrivateKey,
   type ReceiptLookup,
+  type TokenMovement,
 } from '@shark-bluff/hedera';
+import type { Tax } from '@shark-bluff/core';
 import type { HederaConfig } from '../config.ts';
 
 /** System accounts the server signs for. */
-export type Party = 'operator' | 'house' | 'shark';
+export type Party = 'operator' | 'house' | 'shark' | 'pot';
 
 export interface ChainResult {
   txId: string;
@@ -69,6 +78,8 @@ export interface ChainGateway {
   readonly potId: string;
   readonly sharkId: string;
   readonly operatorId: string;
+  /** The public mirror node REST base URL (the Verify page re-reads HCS from it). */
+  readonly mirrorUrl: string;
   newTxId(payer: Party): string;
   newKey(): CustodialKey;
   publicKeyOf(privateKeyDer: string): string;
@@ -87,10 +98,38 @@ export interface ChainGateway {
     payer: 'house' | 'shark';
     message: string;
   }): Promise<ChainResult & { sequence: string | null; consensusTs: string | null }>;
+  /** PRP §4.5: HOUSE (freeze key) freezes a player's DIAM relationship; HOUSE pays. */
+  freeze(p: { txId: string; accountId: string }): Promise<ChainResult>;
+  /** The fallback unfreeze at lock end (PRP §4.5); HOUSE pays. */
+  unfreeze(p: { txId: string; accountId: string }): Promise<ChainResult>;
+  /**
+   * A long-term scheduled TokenUnfreeze (waitForExpiry) that the network runs
+   * at `atMs`. HOUSE pays for the schedule and for the unfreeze it runs.
+   */
+  scheduleUnfreeze(p: {
+    txId: string;
+    accountId: string;
+    atMs: number;
+    memo: string;
+  }): Promise<ChainResult & { scheduleId: string | null }>;
+  /**
+   * Whether the network has run a schedule, and the result of the transaction
+   * it ran (null while the mirror has not shown it yet).
+   */
+  scheduleState(p: { scheduleId: string; scheduleTxId: string }): Promise<{ executed: boolean; result: string | null }>;
+  /**
+   * PRP §4.9: `tax: null` clears the custom fees (the cash-out window); a tax
+   * restores the fractional exit tax to POT. HOUSE holds the fee-schedule key.
+   */
+  setExitTax(p: { txId: string; tax: Tax | null }): Promise<ChainResult>;
   receipt(txId: string): Promise<ReceiptLookup | null>;
   mirrorTx(txId: string): Promise<{ result: string; entityId: string | null } | null>;
   /** DIAM balances of the system accounts from the mirror node (used at boot). */
   balances(): Promise<{ houseUnits: bigint | null; potUnits: bigint | null; sharkUnits: bigint | null }>;
+  /** One account's DIAM balance as the mirror sees it (a few seconds behind consensus). */
+  tokenBalance(accountId: string): Promise<bigint | null>;
+  /** Recent DIAM movements of one account from the mirror, newest first (PRP §5 reconciliation). */
+  tokenMovements(accountId: string): Promise<TokenMovement[]>;
   /** The Shark's HBAR from a (free) consensus-node balance query: includes the fees it paid. */
   sharkTinybars(): Promise<bigint>;
   close(): void;
@@ -106,8 +145,14 @@ export class HederaGateway implements ChainGateway {
       operator: createClient('testnet', cfg.operator),
       house: createClient('testnet', cfg.house),
       shark: createClient('testnet', cfg.shark),
+      pot: createClient('testnet', cfg.pot),
     };
-    this.#keys = { operator: cfg.operator.privateKey, house: cfg.house.privateKey, shark: cfg.shark.privateKey };
+    this.#keys = {
+      operator: cfg.operator.privateKey,
+      house: cfg.house.privateKey,
+      shark: cfg.shark.privateKey,
+      pot: cfg.pot.privateKey,
+    };
   }
 
   get tokenId() {
@@ -120,7 +165,7 @@ export class HederaGateway implements ChainGateway {
     return this.cfg.house.accountId;
   }
   get potId() {
-    return this.cfg.potId;
+    return this.cfg.pot.accountId;
   }
   get sharkId() {
     return this.cfg.shark.accountId;
@@ -128,9 +173,12 @@ export class HederaGateway implements ChainGateway {
   get operatorId() {
     return this.cfg.operator.accountId;
   }
+  get mirrorUrl() {
+    return this.cfg.mirrorUrl;
+  }
 
   #accountOf(party: Party): string {
-    return party === 'operator' ? this.cfg.operator.accountId : party === 'house' ? this.houseId : this.sharkId;
+    return this.cfg[party].accountId;
   }
 
   newTxId(payer: Party): string {
@@ -190,6 +238,46 @@ export class HederaGateway implements ChainGateway {
     };
   }
 
+  async freeze(p: { txId: string; accountId: string }) {
+    return this.#result(await submit(this.#clients.house, buildFreeze(this.cfg.tokenId, p.accountId), { txId: p.txId }));
+  }
+
+  async unfreeze(p: { txId: string; accountId: string }) {
+    return this.#result(await submit(this.#clients.house, buildUnfreeze(this.cfg.tokenId, p.accountId), { txId: p.txId }));
+  }
+
+  async scheduleUnfreeze(p: { txId: string; accountId: string; atMs: number; memo: string }) {
+    const tx = buildScheduledUnfreeze({
+      tokenId: this.cfg.tokenId,
+      accountId: p.accountId,
+      at: new Date(p.atMs),
+      payerId: this.houseId,
+      memo: p.memo,
+    });
+    const result = await submit(this.#clients.house, tx, { txId: p.txId });
+    return { ...this.#result(result), scheduleId: result.receipt?.scheduleId?.toString() ?? null };
+  }
+
+  async scheduleState(p: { scheduleId: string; scheduleTxId: string }) {
+    // Mirror only: a consensus receipt query for a transaction that has not run
+    // yet is retried by the SDK for a long time. The mirror lags a few seconds.
+    const schedule = await mirrorSchedule(this.cfg.mirrorUrl, p.scheduleId);
+    if (!schedule?.executedAt) return { executed: false, result: null };
+    const entries = await mirrorTransaction(this.cfg.mirrorUrl, `${p.scheduleTxId}?scheduled`);
+    return { executed: true, result: entries?.find((e) => e.scheduled)?.result ?? entries?.[0]?.result ?? null };
+  }
+
+  async setExitTax(p: { txId: string; tax: Tax | null }) {
+    const fees = p.tax
+      ? exitTaxFees({ collectorId: this.potId, numerator: Number(p.tax.num), denominator: Number(p.tax.den) })
+      : [];
+    return this.#result(await submit(this.#clients.house, buildFeeScheduleUpdate(this.cfg.tokenId, fees), { txId: p.txId }));
+  }
+
+  #result(r: { txId: string; status: string; ok: boolean; latencyMs: number }): ChainResult {
+    return { txId: r.txId, status: r.status, ok: r.ok, latencyMs: r.latencyMs };
+  }
+
   receipt(txId: string): Promise<ReceiptLookup | null> {
     return lookupReceipt(this.#clients.house, txId);
   }
@@ -206,11 +294,19 @@ export class HederaGateway implements ChainGateway {
     return { houseUnits, potUnits, sharkUnits };
   }
 
+  tokenBalance(accountId: string): Promise<bigint | null> {
+    return mirrorTokenBalance(this.cfg.mirrorUrl, accountId, this.cfg.tokenId);
+  }
+
+  tokenMovements(accountId: string): Promise<TokenMovement[]> {
+    return mirrorTokenMovements(this.cfg.mirrorUrl, accountId, this.cfg.tokenId);
+  }
+
   sharkTinybars(): Promise<bigint> {
     return hbarBalance(this.#clients.shark, this.sharkId);
   }
 
   close(): void {
-    closeClients(this.#clients.operator, this.#clients.house, this.#clients.shark);
+    closeClients(this.#clients.operator, this.#clients.house, this.#clients.shark, this.#clients.pot);
   }
 }

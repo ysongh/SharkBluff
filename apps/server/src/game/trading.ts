@@ -42,6 +42,8 @@ export type TradeOutcome =
 export interface BuyFill {
   opId: bigint;
   playerId: bigint;
+  /** The live round when the trade was submitted: its streak changes (null outside a round). */
+  roundId: bigint | null;
   txId: string;
   units: bigint;
   costTinybars: bigint;
@@ -51,6 +53,7 @@ export interface BuyFill {
 export interface SellFill {
   opId: bigint;
   playerId: bigint;
+  roundId: bigint | null;
   txId: string;
   units: bigint;
   refundTinybars: bigint;
@@ -74,6 +77,7 @@ export interface SharkFill {
 export interface OfferFill {
   opId: bigint;
   playerId: bigint;
+  roundId: bigint | null;
   offerId: bigint;
   txId: string;
   units: bigint;
@@ -143,6 +147,8 @@ export class TradeService {
 
     return this.#exclusive(viewer.id, async () => {
       const now = this.d.now();
+      this.#gate('buy', now);
+      const roundId = this.d.rounds.live(now)?.id ?? null;
       const position = await this.#position(viewer.id, now);
       if (budget > position.tinybars) {
         throw new HttpError(400, 'insufficient_hbar', `You have ${hbar(position.tinybars)} HBAR.`);
@@ -165,6 +171,7 @@ export class TradeService {
             units: quote.units.toString(),
             costTinybars: quote.costTinybars.toString(),
             circulatingBefore: market.circulatingUnits.toString(),
+            roundId: roundId?.toString() ?? null,
           },
         },
         {
@@ -188,6 +195,7 @@ export class TradeService {
         body: await this.applyBuy({
           opId: run.opId,
           playerId: viewer.id,
+          roundId,
           txId: run.txId,
           units: quote.units,
           costTinybars: quote.costTinybars,
@@ -208,6 +216,8 @@ export class TradeService {
 
     return this.#exclusive(viewer.id, async () => {
       const now = this.d.now();
+      this.#gate('sell', now);
+      const roundId = this.d.rounds.live(now)?.id ?? null;
       const position = await this.#position(viewer.id, now);
       if (units > position.token_units) {
         throw new HttpError(400, 'insufficient_diam', `You hold ${diam(position.token_units)} DIAM.`);
@@ -215,7 +225,7 @@ export class TradeService {
       const quote = quoteSell(this.d.game.curve, {
         circulatingUnits: this.d.market.circulatingUnits,
         units,
-        tax: this.d.game.tax,
+        tax: this.d.market.tax,
       });
       const houseId = this.d.chain!.houseId;
       const account = viewer.account_id!;
@@ -229,6 +239,7 @@ export class TradeService {
             refundTinybars: quote.refundTinybars.toString(),
             predictedTaxUnits: quote.taxUnits.toString(),
             circulatingBefore: this.d.market.circulatingUnits.toString(),
+            roundId: roundId?.toString() ?? null,
           },
         },
         {
@@ -253,6 +264,7 @@ export class TradeService {
         body: await this.applySell({
           opId: run.opId,
           playerId: viewer.id,
+          roundId,
           txId: run.txId,
           units,
           refundTinybars: quote.refundTinybars,
@@ -267,7 +279,7 @@ export class TradeService {
   /** Records a successful buy exactly once (also called by Recovery, inside `serialized`). */
   async applyBuy(f: BuyFill): Promise<TradeResult> {
     const now = this.d.now();
-    const round = this.d.rounds.current;
+    const round = this.#roundFor(f.roundId);
     const priceAfter = spotPriceTinybars(this.d.game.curve, this.d.market.circulatingUnits + f.units);
     const result = this.#result('buy', f.txId, f.units, f.costTinybars, 0n, 0n, priceAfter, f.latencyMs);
     const applied = await withTx(this.d.pool, async (client) => {
@@ -306,7 +318,6 @@ export class TradeService {
   /** Records a successful sell exactly once (also called by Recovery, inside `serialized`). */
   async applySell(f: SellFill): Promise<TradeResult> {
     const now = this.d.now();
-    const round = this.d.rounds.current;
     const taxUnits = f.actual?.taxUnits ?? f.predictedTaxUnits;
     const houseReceived = f.actual?.houseUnits ?? f.units - f.predictedTaxUnits;
     const potReceived = f.actual?.potUnits ?? taxUnits;
@@ -317,7 +328,7 @@ export class TradeService {
       if (!(await this.#claim(client, f.opId))) return false;
       const position = await positionOf(client, f.playerId, { forUpdate: true });
       if (!position) throw new Error(`no position for player ${f.playerId}`);
-      const lostMp = await this.#outflow(client, f.playerId, position, f.units, now);
+      const lostMp = await this.#outflow(client, f.roundId, f.playerId, position, f.units, now);
       result = this.#result('sell', f.txId, f.units, f.refundTinybars, taxUnits, lostMp, priceAfter, f.latencyMs);
       await setBalances(client, f.playerId, {
         tokenUnits: position.token_units >= f.units ? position.token_units - f.units : 0n,
@@ -359,7 +370,7 @@ export class TradeService {
     const chain = this.#requireChain();
     return this.serialized(async () => {
       if (units <= 0n || units > this.d.shark.units) return null;
-      const quote = quoteSell(this.d.game.curve, { circulatingUnits: this.d.market.circulatingUnits, units, tax: this.d.game.tax });
+      const quote = quoteSell(this.d.game.curve, { circulatingUnits: this.d.market.circulatingUnits, units, tax: this.d.market.tax });
       if (quote.refundTinybars <= 0n) return null;
       const run = await this.#submit(
         {
@@ -509,7 +520,7 @@ export class TradeService {
       if (position.token_units < offer.tokens) {
         throw new HttpError(400, 'insufficient_diam', `You hold ${diam(position.token_units)} DIAM.`);
       }
-      const quote = quoteOfferAccept({ units: offer.tokens, priceTinybarsPerToken: offer.price, tax: this.d.game.tax });
+      const quote = quoteOfferAccept({ units: offer.tokens, priceTinybarsPerToken: offer.price, tax: this.d.market.tax });
       if (this.d.shark.tinybars < quote.playerReceivesTinybars) {
         throw new HttpError(409, 'shark_short', 'The Shark cannot pay for this offer right now.');
       }
@@ -524,6 +535,7 @@ export class TradeService {
             units: offer.tokens.toString(),
             tinybars: quote.playerReceivesTinybars.toString(),
             predictedTaxUnits: quote.taxUnits.toString(),
+            roundId: round.id.toString(),
           },
         },
         {
@@ -547,6 +559,7 @@ export class TradeService {
         body: await this.applyOfferAccept({
           opId: run.opId,
           playerId: viewer.id,
+          roundId: round.id,
           offerId,
           txId: run.txId,
           units: offer.tokens,
@@ -572,7 +585,7 @@ export class TradeService {
       if (!(await this.#claim(client, f.opId))) return false;
       const position = await positionOf(client, f.playerId, { forUpdate: true });
       if (!position) throw new Error(`no position for player ${f.playerId}`);
-      const lostMp = await this.#outflow(client, f.playerId, position, f.units, now);
+      const lostMp = await this.#outflow(client, f.roundId, f.playerId, position, f.units, now);
       result = this.#result('offer_accept', f.txId, f.units, f.tinybars, taxUnits, lostMp, price, f.latencyMs);
       await setBalances(client, f.playerId, {
         tokenUnits: position.token_units >= f.units ? position.token_units - f.units : 0n,
@@ -628,14 +641,14 @@ export class TradeService {
     const quote = quoteSell(this.d.game.curve, {
       circulatingUnits: this.d.market.circulatingUnits,
       units,
-      tax: this.d.game.tax,
+      tax: this.d.market.tax,
     });
     let lostMp = 0n;
-    const round = this.d.rounds.current;
+    const round = this.d.rounds.live(now);
     if (round) {
       const state = settle(
         (await streakOf(this.d.pool, viewer.id, round.id)) ?? freshStreak(now),
-        settleContext(round, position, now),
+        settleContext(round, position),
         now,
       );
       lostMp = forfeit(state.unpaidMp, units, position.token_units, this.d.game.forfeitMode).lostMp;
@@ -651,8 +664,8 @@ export class TradeService {
   }
 
   /** PRP §4.4: settle, then forfeit and reset the streak, inside the caller's transaction. */
-  async #outflow(client: Db, playerId: bigint, position: PositionRow, units: bigint, now: number): Promise<bigint> {
-    const round = this.d.rounds.current;
+  async #outflow(client: Db, roundId: bigint | null, playerId: bigint, position: PositionRow, units: bigint, now: number): Promise<bigint> {
+    const round = this.#roundFor(roundId);
     if (!round) return 0n;
     const state = await settledStreak(client, playerId, round, position, now);
     const out = applyOutflow(state, {
@@ -773,9 +786,12 @@ export class TradeService {
   async #position(playerId: bigint, now: number, opts: { allowFrozen?: boolean } = {}): Promise<PositionRow> {
     const position = await positionOf(this.d.pool, playerId);
     if (!position) throw new HttpError(409, 'not_ready', 'Your account is still being created.');
-    const frozenUntil = toMs(position.frozen_until_ms);
-    if (!opts.allowFrozen && frozenUntil != null && frozenUntil > now) {
-      throw new HttpError(409, 'locked', 'Your DIAM is locked (frozen on Hedera) until your lock ends.');
+    if (!opts.allowFrozen && position.chain_frozen) {
+      const until = toMs(position.frozen_until_ms);
+      if (until != null && until > now) {
+        throw new HttpError(409, 'locked', 'Your DIAM is locked (frozen on Hedera) until your lock ends.');
+      }
+      throw new HttpError(409, 'unlocking', 'Your lock has ended; Hedera is unfreezing your DIAM. Try again in a few seconds.');
     }
     return position;
   }
@@ -828,16 +844,49 @@ export class TradeService {
     };
   }
 
-  async #exclusive<T>(playerId: bigint, fn: () => Promise<T>): Promise<T> {
+  /**
+   * PRP §4.9 phases: during a round's cash-out phase buying is closed; selling
+   * opens (tax-free) only once the exit tax is cleared on Hedera, until the
+   * window ends. Between rounds and during a round both are open.
+   */
+  #gate(kind: 'buy' | 'sell', now: number): void {
+    const round = this.d.rounds.current;
+    if (round?.status !== 'cashout') return;
+    if (kind === 'buy') {
+      throw new HttpError(409, 'cashout', 'The round is over. During the cash-out window you can only sell, tax-free.');
+    }
+    const ends = toMs(round.cashout_ends_ms);
+    if (!this.d.market.taxWaived || ends == null || now >= ends) {
+      throw new HttpError(409, 'settling', 'The round is settling (payouts, then the exit tax switch). Try again in a few seconds.');
+    }
+  }
+
+  /** The round a trade's streak change belongs to: the round it was placed in, while its points are still open. */
+  #roundFor(roundId: bigint | null) {
+    const round = this.d.rounds.current;
+    if (roundId == null || !round || round.id !== roundId) return null;
+    if (round.pot_units != null) {
+      this.d.log.warn({ roundId: roundId.toString() }, 'a trade of this round settled after its final points; points unchanged');
+      return null;
+    }
+    return round;
+  }
+
+  /** One action at a time per player, outside the global trade queue (locks: they do not move supply). */
+  async forPlayer<T>(playerId: bigint, fn: () => Promise<T>): Promise<T> {
     if (this.#busy.has(playerId)) {
       throw new HttpError(409, 'trade_in_progress', 'Your previous trade is still settling.');
     }
     this.#busy.add(playerId);
     try {
-      return await this.serialized(fn);
+      return await fn();
     } finally {
       this.#busy.delete(playerId);
     }
+  }
+
+  #exclusive<T>(playerId: bigint, fn: () => Promise<T>): Promise<T> {
+    return this.forPlayer(playerId, () => this.serialized(fn));
   }
 
   #requireChain() {

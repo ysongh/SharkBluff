@@ -15,18 +15,24 @@ import { GameClock } from './game/clock.ts';
 import { Crashes } from './game/crashes.ts';
 import { errorText, type GameDeps } from './game/deps.ts';
 import { JoinService } from './game/join.ts';
+import { LockService } from './game/locks.ts';
 import { Market } from './game/market.ts';
+import { Reconciler } from './game/reconcile.ts';
 import { Recovery } from './game/recovery.ts';
 import { Rounds } from './game/rounds.ts';
+import { Settlement } from './game/settlement.ts';
 import { Snapshots } from './game/snapshots.ts';
 import { StateService } from './game/state.ts';
 import { TradeService } from './game/trading.ts';
+import { buildVerify } from './game/verify.ts';
 import { registerAdminRoutes } from './routes/admin.ts';
 import type { RouteServices } from './routes/context.ts';
 import { registerJoinRoutes } from './routes/join.ts';
+import { registerLockRoutes } from './routes/locks.ts';
 import { registerOfferRoutes } from './routes/offers.ts';
 import { registerStateRoutes } from './routes/state.ts';
 import { registerTradeRoutes } from './routes/trade.ts';
+import { registerVerifyRoutes } from './routes/verify.ts';
 import { KeyBox } from './security/crypto.ts';
 import { SharkInventory } from './shark/inventory.ts';
 import { SharkService } from './shark/service.ts';
@@ -57,9 +63,12 @@ export interface ServerParts {
   snapshots: Snapshots;
   crashes: Crashes;
   shark: SharkService;
+  locks: LockService;
+  settlement: Settlement;
+  reconciler: Reconciler;
   bots: BotRunner;
   clock: GameClock;
-  /** Production only: the game clock (1 s), the Shark, the bots and recovery. */
+  /** Production only: the game clock and the lock keeper (1 s), the Shark, the bots, recovery and the mirror reconciliation. */
   startLoops(): void;
   close(): Promise<void>;
 }
@@ -100,20 +109,27 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
   const state = new StateService(deps);
   const join = new JoinService(deps, state, o.joinLimits);
   const trades = new TradeService(deps);
-  // Round-start hooks run in registration order: snapshot commit first, then Shark funding.
+  // Round hooks run in registration order. Start: snapshot commit, then Shark
+  // funding. End: snapshot reveal, crash close, the Shark's result, early
+  // unfreezes, then the Settlement (final points, payouts, fee waiver).
   const snapshots = new Snapshots(deps, hcs);
   const crashes = new Crashes(deps, hcs);
   await crashes.load();
   const shark = new SharkService(deps, hcs, trades);
   await shark.load();
+  const locks = new LockService(deps, trades, hcs);
+  const settlement = new Settlement(deps, trades, hcs);
+  settlement.load();
+  const reconciler = new Reconciler(deps, trades);
   state.sources = { snapshots, crashes, shark };
-  const bots = new BotRunner(deps, trades, join);
-  const recovery = new Recovery(deps, join, trades, hcs, shark);
+  const bots = new BotRunner(deps, trades, join, locks);
+  const recovery = new Recovery(deps, join, trades, hcs, shark, locks, settlement);
   const clock = new GameClock(
     [
       ['snapshots', (t) => snapshots.tick(t)],
       ['crashes', (t) => crashes.tick(t)],
       ['rounds', (t) => rounds.tick(t)],
+      ['settlement', (t) => settlement.run(t)],
     ],
     app.log,
   );
@@ -127,6 +143,8 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
     rounds,
     bus,
     bots,
+    locks,
+    verify: (roundId) => buildVerify(deps, state, roundId),
     defaultRoundSeconds: o.game.roundSeconds,
     defaultBotCount: o.game.botCount,
     adminToken: o.adminToken,
@@ -136,6 +154,8 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
   registerStateRoutes(app, services);
   registerTradeRoutes(app, services);
   registerOfferRoutes(app, services);
+  registerLockRoutes(app, services);
+  registerVerifyRoutes(app, services);
   registerAdminRoutes(app, services);
 
   const timers: NodeJS.Timeout[] = [];
@@ -157,12 +177,19 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
     snapshots,
     crashes,
     shark,
+    locks,
+    settlement,
+    reconciler,
     bots,
     clock,
     startLoops() {
       every(1_000, () => clock.tick(now()));
+      // Lock ends: confirms scheduled unfreezes, or unfreezes itself (PRP §4.5 fallback).
+      every(1_000, () => locks.tick(now()));
       every(o.game.sharkTickSeconds * 1000, () => shark.tick(now()));
       every(o.game.botTickSeconds * 1000, () => bots.tick());
+      // PRP §5: every 10 s, compare player balances with the mirror node.
+      every(10_000, () => reconciler.runOnce(now()));
       recovery.start();
       void recovery.runOnce();
     },

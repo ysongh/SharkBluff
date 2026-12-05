@@ -1,7 +1,7 @@
 /**
  * PRP §4.10: BOT_COUNT custodial bot players keep demo rounds lively. They
- * trade through exactly the same path as people (TradeService), only during a
- * live round, and back off while people's trades are queued.
+ * trade (and diamond bots lock) through exactly the same paths as people,
+ * only during a live round, and back off while people's trades are queued.
  */
 import { tinybarsToHbar, unitsToDiam } from '@shark-bluff/core';
 import { tradesSince } from '../db/repos/ledger.ts';
@@ -9,13 +9,16 @@ import { botPlayers, type PlayerRow } from '../db/repos/players.ts';
 import { allPositions } from '../db/repos/positions.ts';
 import { errorText, type GameDeps } from '../game/deps.ts';
 import type { JoinService } from '../game/join.ts';
+import type { LockService } from '../game/locks.ts';
 import type { TradeService } from '../game/trading.ts';
-import { HttpError } from '../lib/util.ts';
+import { HttpError, toMs } from '../lib/util.ts';
 import { PERSONAS, decideBot, personaOf } from './personas.ts';
 
 /** Chance that a given bot acts on a tick (keeps the trade queue short on testnet). */
 const ACT_PROBABILITY = 0.35;
 const MAX_BOTS_PER_CALL = 20;
+/** "diamond: takes an M lock early": in the first half of the round. */
+const DIAMOND_LOCK_BEFORE_PCT = 50;
 
 export class BotRunner {
   #running = false;
@@ -24,6 +27,7 @@ export class BotRunner {
     private readonly d: GameDeps,
     private readonly trades: TradeService,
     private readonly join: JoinService,
+    private readonly locks: LockService,
   ) {}
 
   /** Creates `count` more bots (handles bot-<persona>-<n>, personas in rotation). */
@@ -43,7 +47,10 @@ export class BotRunner {
   /** One round of bot decisions. Returns how many trades the bots made. */
   async tick(rng: () => number = Math.random): Promise<number> {
     const now = this.d.now();
-    if (this.#running || !this.d.chain || !this.d.rounds.live(now) || this.trades.queueDepth > 1) return 0;
+    const round = this.d.rounds.live(now);
+    if (this.#running || !this.d.chain || !round || this.trades.queueDepth > 1) return 0;
+    const roundStart = toMs(round.start_ms)!;
+    const earlyUntil = roundStart + this.d.rounds.roundSeconds(round) * 10 * DIAMOND_LOCK_BEFORE_PCT;
     this.#running = true;
     let traded = 0;
     try {
@@ -61,6 +68,21 @@ export class BotRunner {
         const persona = personaOf(bot.handle);
         const position = byId.get(bot.id);
         if (!persona || !position) continue;
+        if (
+          persona === 'diamond' &&
+          now < earlyUntil &&
+          position.token_units >= this.d.game.minHoldUnits &&
+          !position.chain_frozen &&
+          position.round_id !== round.id
+        ) {
+          try {
+            await this.locks.lock(bot, { tier: 'M' });
+          } catch (err) {
+            this.d.log.info({ bot: bot.handle, err: errorText(err) }, 'bot lock skipped');
+          }
+          continue;
+        }
+        if (position.chain_frozen) continue;
         const others = recent.filter((t) => t.player_id !== bot.id);
         const move = decideBot(
           persona,

@@ -315,7 +315,9 @@ test('round end: the snapshot reveal recomputes to the commit; the Shark result 
 test('a second round tops the Shark up only by what it is missing; bots trade through the normal path', async () => {
   const units = chain.tokens.get(chain.sharkId)!;
   const tinybars = chain.hbar.get(chain.sharkId)!;
-  now += 5_000;
+  // Phase 3 (PRP §4.9): the next round starts only once round 1's cash-out window has closed and the exit tax is back.
+  now += GAME.cashoutSeconds * 1000 + 5_000;
+  await server.clock.tick(now);
   assert.equal((await admin('/api/admin/round/start', { seconds: 600 })).status, 200);
   const fundings = await q(`select token_units, tinybars from sharkbluff.ledger where kind = 'shark_fund' order by id`);
   assert.equal(fundings.length, 2);

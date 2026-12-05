@@ -1,8 +1,8 @@
 /**
  * PRP §4.10 bot personas, as pure decisions (no I/O):
- * paper sells on any 5% dip; diamond never sells (its early M lock arrives
- * with locks in Phase 3); swing trades at random; herd follows the majority
- * of the last minute's trades.
+ * paper sells on any 5% dip; diamond never sells (the runner also has it take
+ * an M lock early in each round); swing trades at random; herd follows the
+ * majority of the last minute's trades.
  */
 export type Persona = 'paper' | 'diamond' | 'swing' | 'herd';
 export const PERSONAS: readonly Persona[] = ['paper', 'diamond', 'swing', 'herd'];

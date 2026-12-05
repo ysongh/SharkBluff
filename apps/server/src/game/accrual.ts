@@ -12,24 +12,36 @@ import {
   type StreakState,
 } from '@shark-bluff/core';
 import type { PositionRow } from '../db/repos/positions.ts';
-import type { RoundRow } from '../db/repos/rounds.ts';
+import { roundSecondsOf, type RoundRow } from '../db/repos/rounds.ts';
 import { saveStreak, streakOf } from '../db/repos/streaks.ts';
 import type { Db } from '../db/tx.ts';
 import { toMs } from '../lib/util.ts';
 
-export function activeLock(position: PositionRow, nowMs: number): ActiveLock | null {
+/**
+ * The position's latest lock, also after it ended: accrual applies the lock
+ * multiplier only to time before untilMs. A lock is always settled from its
+ * start (the streak is settled when the freeze is applied), so time before the
+ * lock never gets it.
+ */
+export function lockOf(position: PositionRow): ActiveLock | null {
   const until = toMs(position.frozen_until_ms);
-  if (until == null || until <= nowMs || !position.lock_tier) return null;
+  if (until == null || !position.lock_tier) return null;
   return { untilMs: until, multiplier: LOCK_TIERS[position.lock_tier].multiplier };
 }
 
-export function settleContext(round: RoundRow, position: PositionRow | null, nowMs: number): SettleContext {
+/** The lock that multiplies points at `nowMs`, if any. */
+export function activeLock(position: PositionRow, nowMs: number): ActiveLock | null {
+  const lock = lockOf(position);
+  return lock && lock.untilMs > nowMs ? lock : null;
+}
+
+export function settleContext(round: RoundRow, position: PositionRow | null): SettleContext {
   const startMs = toMs(round.start_ms)!;
   const endMs = toMs(round.end_ms)!;
   return {
     units: position?.token_units ?? 0n,
-    lock: position ? activeLock(position, nowMs) : null,
-    roundSeconds: Math.round((endMs - startMs) / 1000),
+    lock: position ? lockOf(position) : null,
+    roundSeconds: roundSecondsOf(round),
     roundStartMs: startMs,
     roundEndMs: endMs,
   };
@@ -52,7 +64,7 @@ export async function settledStreak(
   nowMs: number,
 ): Promise<StreakState> {
   const state = (await streakOf(db, playerId, round.id, { forUpdate: true })) ?? freshStreak(nowMs);
-  return settle(state, settleContext(round, position, nowMs), nowMs);
+  return settle(state, settleContext(round, position), nowMs);
 }
 
 /**
@@ -87,12 +99,13 @@ export function liveScore(
   nowMs: number,
 ): LiveScore {
   if (!round || !state) return { points: state?.unpaidMp ?? 0n, multiplier: 100, streakStartMs: null };
-  const ctx = settleContext(round, position, nowMs);
+  const ctx = settleContext(round, position);
   const settled = settle(state, ctx, nowMs);
   const holding = settled.streakStartMs != null && ctx.units > 0n;
   const at = Math.min(nowMs, ctx.roundEndMs);
+  const lock = position ? activeLock(position, at) : null;
   const multiplier = holding
-    ? totalMultiplier(streakMultiplier(settled.streakStartMs!, at, ctx.roundSeconds), ctx.lock?.multiplier ?? null)
+    ? totalMultiplier(streakMultiplier(settled.streakStartMs!, at, ctx.roundSeconds), lock?.multiplier ?? null)
     : 100;
   return { points: settled.unpaidMp, multiplier, streakStartMs: holding ? settled.streakStartMs : null };
 }

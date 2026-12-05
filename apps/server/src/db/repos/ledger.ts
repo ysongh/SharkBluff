@@ -13,7 +13,9 @@ export type LedgerKind =
   | 'fee_waive'
   | 'fee_restore'
   | 'shark_fund'
-  | 'hcs_message';
+  | 'hcs_message'
+  | 'unlock_schedule'
+  | 'external';
 
 export interface LedgerEntry {
   tsMs: number;
@@ -83,7 +85,8 @@ export async function playersWithOutflow(db: Db, playerIds: bigint[], fromMs: nu
   if (playerIds.length === 0) return new Set();
   const { rows } = await db.query<{ player_id: bigint }>(
     `select distinct player_id from sharkbluff.ledger
-      where kind in ('sell', 'offer_accept') and player_id = any($1::bigint[]) and ts_ms >= $2 and ts_ms <= $3`,
+      where (kind in ('sell', 'offer_accept') or (kind = 'external' and token_units < 0))
+        and player_id = any($1::bigint[]) and ts_ms >= $2 and ts_ms <= $3`,
     [playerIds.map(String), fromMs, toMs],
   );
   return new Set(rows.map((r) => r.player_id));
@@ -97,6 +100,16 @@ export async function tradesSince(db: Db, sinceMs: number): Promise<Array<{ play
     [sinceMs],
   );
   return rows;
+}
+
+/** Which of these transaction IDs the ledger already has for this player (reconciliation). */
+export async function knownTxIds(db: Db, playerId: bigint, txIds: string[]): Promise<Set<string>> {
+  if (txIds.length === 0) return new Set();
+  const { rows } = await db.query<{ tx_id: string }>(
+    'select distinct tx_id from sharkbluff.ledger where player_id = $1 and tx_id = any($2::text[])',
+    [playerId, txIds],
+  );
+  return new Set(rows.map((r) => r.tx_id));
 }
 
 export async function joinTxOf(db: Db, playerId: bigint): Promise<string | null> {

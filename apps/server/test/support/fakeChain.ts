@@ -1,11 +1,23 @@
 // A FAKE Hedera gateway for server-logic tests. It keeps balances in memory,
 // requires a signature from every debited account (player keys are checked
 // against the account they created; system accounts must pay or co-sign),
-// applies a 20% fractional fee to tokens sent by anyone but HOUSE or POT, and
-// keeps an ordered log of HCS messages. It proves nothing about Hedera itself:
-// testnet behavior is proven by the spikes and `pnpm check:core-loop`.
+// applies a 20% fractional fee to tokens sent by anyone but HOUSE or POT
+// while the fee schedule is on, refuses transfers touching a frozen account,
+// runs scheduled unfreezes once their time has come (on the next call, like
+// the network does on its next transaction), and keeps an ordered log of HCS
+// messages and of every account's DIAM movements (its "mirror"). It proves
+// nothing about Hedera itself: testnet behavior is proven by the spikes,
+// `pnpm check:core-loop` and `pnpm e2e`.
 import { setTimeout as sleep } from 'node:timers/promises';
-import { generateCustodialKey, publicKeyRawOf, type CustodialKey, type ReceiptLookup } from '@shark-bluff/hedera';
+import {
+  TESTNET_MIRROR_URL,
+  generateCustodialKey,
+  publicKeyRawOf,
+  type CustodialKey,
+  type ReceiptLookup,
+  type TokenMovement,
+} from '@shark-bluff/hedera';
+import type { Tax } from '@shark-bluff/core';
 import type { ChainGateway, Party, TransferActual, TransferRequest } from '../../src/chain/gateway.ts';
 
 export type Behavior = 'ok' | { fail: string } | { throw: 'before' | 'after' };
@@ -17,6 +29,15 @@ export interface FakeMessage {
   json: Record<string, unknown>;
 }
 
+interface FakeSchedule {
+  id: string;
+  txId: string;
+  accountId: string;
+  atMs: number;
+  executed: boolean;
+  result: string | null;
+}
+
 export class FakeChain implements ChainGateway {
   readonly network = 'testnet' as const;
   readonly tokenId = '0.0.9000';
@@ -25,23 +46,36 @@ export class FakeChain implements ChainGateway {
   readonly sharkId = '0.0.9003';
   readonly topicId = '0.0.9100';
   readonly operatorId = '0.0.2';
+  readonly mirrorUrl = TESTNET_MIRROR_URL;
   /** `swap` counts every transfer (the Phase 1 tests read it). */
-  readonly calls = { createAccount: 0, swap: 0, messages: 0 };
+  readonly calls = { createAccount: 0, swap: 0, messages: 0, freeze: 0, unfreeze: 0, schedule: 0, feeUpdates: 0 };
   readonly hbar = new Map<string, bigint>();
   readonly tokens = new Map<string, bigint>();
   readonly executed = new Map<string, ReceiptLookup>();
   readonly messages: FakeMessage[] = [];
-  /** Every successful transaction in order: account creations, transfers and messages. */
+  /** Every successful transaction in order: account creations, transfers, messages, freezes, fee updates. */
   readonly order: string[] = [];
+  /** Accounts whose DIAM relationship is frozen. */
+  readonly frozen = new Set<string>();
+  readonly schedules = new Map<string, FakeSchedule>();
+  /** DIAM movements per account, oldest first (what the mirror would list). */
+  readonly movements = new Map<string, TokenMovement[]>();
   readonly #keys = new Map<string, string>();
   /** Behaviors for the next account creations and transfers, in order; 'ok' when empty. */
   readonly plan: Behavior[] = [];
   /** Behaviors for the next HCS messages. */
   readonly hcsPlan: Behavior[] = [];
+  /** Behaviors for the next freezes, unfreezes, schedule creations and fee-schedule updates. */
+  readonly opsPlan: Behavior[] = [];
+  /** The fee schedule: on (20% to POT) or cleared (the cash-out window). */
+  feeOn = true;
+  /** false: schedules are created but never run (to exercise the timer fallback). */
+  schedulesRun = true;
   latencyMs = 0;
   #seq = 0;
   #topicSeq = 0;
   #nextAccount = 10_000;
+  #nextSchedule = 20_000;
 
   constructor(
     private readonly now: () => number,
@@ -51,12 +85,13 @@ export class FakeChain implements ChainGateway {
     this.tokens.set(this.potId, 0n);
     this.tokens.set(this.sharkId, 0n);
     this.hbar.set(this.houseId, 100_000_000_000n);
+    this.hbar.set(this.potId, 2_000_000_000n);
     this.hbar.set(this.sharkId, 0n);
     this.hbar.set(this.operatorId, 10_000_000_000_000n);
   }
 
   #accountOf(party: Party): string {
-    return party === 'operator' ? this.operatorId : party === 'house' ? this.houseId : this.sharkId;
+    return { operator: this.operatorId, house: this.houseId, shark: this.sharkId, pot: this.potId }[party];
   }
 
   newTxId(payer: Party): string {
@@ -75,12 +110,26 @@ export class FakeChain implements ChainGateway {
   }
 
   async #behave(queue: Behavior[]): Promise<Behavior> {
+    this.runSchedules();
     if (this.latencyMs) await sleep(this.latencyMs);
     const behavior = queue.shift() ?? 'ok';
     if (typeof behavior === 'object' && 'throw' in behavior && behavior.throw === 'before') {
       throw new Error('fake: request timed out before reaching consensus');
     }
     return behavior;
+  }
+
+  /** Runs every schedule whose time has come (Hedera runs them as it handles later transactions). */
+  runSchedules(): void {
+    if (!this.schedulesRun) return;
+    for (const s of this.schedules.values()) {
+      if (s.executed || s.atMs > this.now()) continue;
+      s.executed = true;
+      this.frozen.delete(s.accountId);
+      s.result = 'SUCCESS';
+      this.executed.set(`${s.txId}?scheduled`, { status: 'SUCCESS', accountId: null });
+      this.order.push(`${s.txId}?scheduled`);
+    }
   }
 
   async createAccount(p: { txId: string; privateKeyDer: string; initialTinybars: bigint; memo: string }) {
@@ -117,34 +166,128 @@ export class FakeChain implements ChainGateway {
       const signed = this.#keys.has(move.accountId) ? this.#keys.get(move.accountId) === playerSigner : systemSigners.has(move.accountId);
       if (!signed) return fail('INVALID_SIGNATURE');
     }
+    if (p.token.some((m) => this.frozen.has(m.accountId))) return fail('ACCOUNT_FROZEN_FOR_TOKEN');
     for (const move of p.hbar) if ((this.hbar.get(move.accountId) ?? 0n) + move.amount < 0n) return fail('INSUFFICIENT_ACCOUNT_BALANCE');
     for (const move of p.token) if ((this.tokens.get(move.accountId) ?? 0n) + move.amount < 0n) return fail('INSUFFICIENT_TOKEN_BALANCE');
 
-    // Inclusive fractional fee on tokens sent by anyone but HOUSE or POT: out of the receiver's credit, to POT.
-    const sender = p.token.find((m) => m.amount < 0n);
-    const fee =
-      sender && sender.accountId !== this.houseId && sender.accountId !== this.potId
-        ? (-sender.amount * this.tax.num) / this.tax.den
-        : 0n;
-    const before = { house: this.tokens.get(this.houseId)!, pot: this.tokens.get(this.potId)!, shark: this.tokens.get(this.sharkId)! };
     for (const move of p.hbar) this.hbar.set(move.accountId, (this.hbar.get(move.accountId) ?? 0n) + move.amount);
-    for (const move of p.token) {
-      const credit = move.amount > 0n ? move.amount - fee : move.amount;
-      this.tokens.set(move.accountId, (this.tokens.get(move.accountId) ?? 0n) + credit);
-    }
-    this.tokens.set(this.potId, this.tokens.get(this.potId)! + fee);
+    const actual = this.#moveTokens(p.txId, p.token);
     this.executed.set(p.txId, { status: 'SUCCESS', accountId: null });
     this.order.push(p.txId);
     if (behavior !== 'ok') throw new Error('fake: executed, but the receipt timed out');
-    const actual: TransferActual | null = p.record
-      ? {
-          houseUnits: this.tokens.get(this.houseId)! - before.house,
-          potUnits: this.tokens.get(this.potId)! - before.pot,
-          sharkUnits: this.tokens.get(this.sharkId)! - before.shark,
-          taxUnits: fee,
-        }
-      : null;
-    return { txId: p.txId, status: 'SUCCESS', ok: true, latencyMs: this.latencyMs, actual };
+    return { txId: p.txId, status: 'SUCCESS', ok: true, latencyMs: this.latencyMs, actual: p.record ? actual : null };
+  }
+
+  /**
+   * Inclusive fractional fee on tokens sent by anyone but HOUSE or POT while the
+   * fee schedule is on: it comes out of the receivers' credit and goes to POT.
+   */
+  #moveTokens(txId: string, moves: TransferRequest['token']): TransferActual {
+    const sender = moves.find((m) => m.amount < 0n);
+    const taxed = this.feeOn && sender != null && sender.accountId !== this.houseId && sender.accountId !== this.potId;
+    const before = { house: this.tokens.get(this.houseId)!, pot: this.tokens.get(this.potId)!, shark: this.tokens.get(this.sharkId)! };
+    const deltas = new Map<string, bigint>();
+    let fee = 0n;
+    for (const move of moves) {
+      let credit = move.amount;
+      if (taxed && move.amount > 0n) {
+        const part = (move.amount * this.tax.num) / this.tax.den;
+        fee += part;
+        credit -= part;
+      }
+      deltas.set(move.accountId, (deltas.get(move.accountId) ?? 0n) + credit);
+    }
+    if (fee > 0n) deltas.set(this.potId, (deltas.get(this.potId) ?? 0n) + fee);
+    const t = this.now();
+    for (const [accountId, units] of deltas) {
+      this.tokens.set(accountId, (this.tokens.get(accountId) ?? 0n) + units);
+      if (units === 0n) continue;
+      const list = this.movements.get(accountId) ?? [];
+      list.push({ txId, consensusTs: `${Math.floor(t / 1000)}.${(t % 1000).toString().padStart(3, '0')}000000`, units });
+      this.movements.set(accountId, list);
+    }
+    return {
+      houseUnits: this.tokens.get(this.houseId)! - before.house,
+      potUnits: this.tokens.get(this.potId)! - before.pot,
+      sharkUnits: this.tokens.get(this.sharkId)! - before.shark,
+      taxUnits: fee,
+    };
+  }
+
+  /**
+   * Test helper: a DIAM transfer the server did not make (signed elsewhere),
+   * taxed like any player-sent transfer. Returns its transaction ID.
+   */
+  externalTransfer(from: string, to: string, units: bigint): string {
+    const txId = `0.0.4242@${Math.floor(this.now() / 1000)}.${(++this.#seq).toString().padStart(9, '0')}`;
+    this.#moveTokens(txId, [
+      { accountId: from, amount: -units },
+      { accountId: to, amount: units },
+    ]);
+    this.executed.set(txId, { status: 'SUCCESS', accountId: null });
+    this.order.push(txId);
+    return txId;
+  }
+
+  async #adminOp(counter: 'freeze' | 'unfreeze' | 'schedule' | 'feeUpdates', txId: string, apply: () => string | null) {
+    this.calls[counter] += 1;
+    const behavior = await this.#behave(this.opsPlan);
+    if (typeof behavior === 'object' && 'fail' in behavior) {
+      this.executed.set(txId, { status: behavior.fail, accountId: null });
+      return { txId, status: behavior.fail, ok: false, latencyMs: this.latencyMs };
+    }
+    const refusal = apply();
+    if (refusal) {
+      this.executed.set(txId, { status: refusal, accountId: null });
+      return { txId, status: refusal, ok: false, latencyMs: this.latencyMs };
+    }
+    this.order.push(txId);
+    if (behavior !== 'ok') throw new Error('fake: executed, but the receipt timed out');
+    return { txId, status: 'SUCCESS', ok: true, latencyMs: this.latencyMs };
+  }
+
+  freeze(p: { txId: string; accountId: string }) {
+    return this.#adminOp('freeze', p.txId, () => {
+      if (!this.#keys.has(p.accountId)) return 'TOKEN_NOT_ASSOCIATED_TO_ACCOUNT';
+      this.frozen.add(p.accountId);
+      this.executed.set(p.txId, { status: 'SUCCESS', accountId: null });
+      return null;
+    });
+  }
+
+  unfreeze(p: { txId: string; accountId: string }) {
+    return this.#adminOp('unfreeze', p.txId, () => {
+      this.frozen.delete(p.accountId);
+      this.executed.set(p.txId, { status: 'SUCCESS', accountId: null });
+      return null;
+    });
+  }
+
+  async scheduleUnfreeze(p: { txId: string; accountId: string; atMs: number; memo: string }) {
+    let scheduleId: string | null = null;
+    const result = await this.#adminOp('schedule', p.txId, () => {
+      if (p.atMs <= this.now()) return 'SCHEDULE_EXPIRATION_TIME_MUST_BE_HIGHER_THAN_CONSENSUS_TIME';
+      scheduleId = `0.0.${this.#nextSchedule++}`;
+      this.schedules.set(scheduleId, { id: scheduleId, txId: p.txId, accountId: p.accountId, atMs: p.atMs, executed: false, result: null });
+      this.executed.set(p.txId, { status: 'SUCCESS', accountId: null, scheduleId });
+      return null;
+    });
+    return { ...result, scheduleId };
+  }
+
+  async scheduleState(p: { scheduleId: string; scheduleTxId: string }) {
+    this.runSchedules();
+    const s = this.schedules.get(p.scheduleId);
+    return { executed: s?.executed ?? false, result: s?.result ?? null };
+  }
+
+  setExitTax(p: { txId: string; tax: Tax | null }) {
+    return this.#adminOp('feeUpdates', p.txId, () => {
+      if (!p.tax && !this.feeOn) return 'CUSTOM_SCHEDULE_ALREADY_HAS_NO_FEES';
+      this.feeOn = p.tax != null;
+      this.executed.set(p.txId, { status: 'SUCCESS', accountId: null });
+      return null;
+    });
   }
 
   async submitMessage(p: { txId: string; payer: 'house' | 'shark'; message: string }) {
@@ -176,12 +319,13 @@ export class FakeChain implements ChainGateway {
   }
 
   async receipt(txId: string): Promise<ReceiptLookup | null> {
+    this.runSchedules();
     return this.executed.get(txId) ?? null;
   }
 
   async mirrorTx(txId: string) {
     const r = this.executed.get(txId);
-    return r ? { result: r.status, entityId: r.accountId } : null;
+    return r ? { result: r.status, entityId: r.scheduleId ?? r.accountId } : null;
   }
 
   async balances() {
@@ -190,6 +334,15 @@ export class FakeChain implements ChainGateway {
       potUnits: this.tokens.get(this.potId) ?? null,
       sharkUnits: this.tokens.get(this.sharkId) ?? null,
     };
+  }
+
+  async tokenBalance(accountId: string): Promise<bigint | null> {
+    this.runSchedules();
+    return this.tokens.get(accountId) ?? null;
+  }
+
+  async tokenMovements(accountId: string): Promise<TokenMovement[]> {
+    return [...(this.movements.get(accountId) ?? [])].reverse().slice(0, 25);
   }
 
   async sharkTinybars(): Promise<bigint> {

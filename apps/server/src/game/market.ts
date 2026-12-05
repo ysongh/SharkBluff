@@ -1,4 +1,4 @@
-import { spotPriceTinybars, type ChartPoint, type MarketInfo, type PricePoint } from '@shark-bluff/core';
+import { NO_TAX, spotPriceTinybars, type ChartPoint, type MarketInfo, type PricePoint, type Tax } from '@shark-bluff/core';
 import { DIAM, hashscan } from '@shark-bluff/hedera';
 import type { ChainGateway } from '../chain/gateway.ts';
 import type { GameConfig } from '../config.ts';
@@ -19,6 +19,8 @@ export class Market {
   history: ChartPoint[] = [];
   /** The same prices as bigint tinybars, for crash detection (PRP §4.7) and bots. */
   points: PricePoint[] = [];
+  /** PRP §4.9: true while the token's custom fee is cleared on Hedera (the cash-out window). */
+  taxWaived = false;
 
   constructor(private readonly game: GameConfig) {}
 
@@ -28,6 +30,11 @@ export class Market {
 
   get priceTinybars(): bigint {
     return spotPriceTinybars(this.game.curve, this.circulatingUnits);
+  }
+
+  /** The exit tax the network applies right now: none during the cash-out window. */
+  get tax(): Tax {
+    return this.taxWaived ? NO_TAX : this.game.tax;
   }
 
   async load(db: Db, chain: ChainGateway | null, nowMs: number): Promise<{ sharkUnits: bigint | null }> {
@@ -77,6 +84,7 @@ export class Market {
       circulatingDiam: diam(this.circulatingUnits),
       potDiam: diam(this.potUnits),
       tax: { num: Number(this.game.tax.num), den: Number(this.game.tax.den) },
+      taxWaived: this.taxWaived,
     };
   }
 }

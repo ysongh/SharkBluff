@@ -11,11 +11,14 @@ import {
   clampDumpUnits,
   diamToUnits,
   hbarToTinybars,
+  isLoyal,
   planCommit,
   quoteOfferAccept,
   sharkBaseline,
   sharkPnl,
   spotPriceTinybars,
+  streakMultiplier,
+  tipText,
   topUp,
   type SharkFeedEntry,
   type SharkInfo,
@@ -27,11 +30,12 @@ import { finishOp, insertOp, opById } from '../db/repos/chainOps.ts';
 import { recentHcs } from '../db/repos/hcs.ts';
 import { recordLedger } from '../db/repos/ledger.ts';
 import { expireOffers, insertOffer, offerCount } from '../db/repos/offers.ts';
-import { playerById } from '../db/repos/players.ts';
-import { positionOf } from '../db/repos/positions.ts';
+import { playerById, readyPlayers } from '../db/repos/players.ts';
+import { allPositions, positionOf } from '../db/repos/positions.ts';
 import type { RoundRow } from '../db/repos/rounds.ts';
 import { insertPlan, markPlanRevealed, nextPlanId, plansToReveal } from '../db/repos/sharkPlans.ts';
 import { finishSharkRound, insertSharkRound, sharkRoundOf } from '../db/repos/sharkRounds.ts';
+import { streaksOfRound } from '../db/repos/streaks.ts';
 import { withTx } from '../db/tx.ts';
 import { errorText, type GameDeps } from '../game/deps.ts';
 import type { TradeService } from '../game/trading.ts';
@@ -39,6 +43,7 @@ import { diam, hbar, ms } from '../lib/util.ts';
 import { checkRumor } from './rumorFilter.ts';
 import { initialScript, scriptedDecision, type ScriptState } from './scripted.ts';
 import { buildSummary, type SharkSummary } from './summary.ts';
+import { TipBook } from './tips.ts';
 import { parseToolCall, type ToolCall } from './tools.ts';
 
 const FEED_SIZE = 30;
@@ -97,6 +102,9 @@ const describe = (call: ToolCall): string => {
 export class SharkService {
   #script: ScriptState = initialScript();
   #planId: bigint | null = null;
+  /** The running plan's contents, for loyal-holder tips (PRP §4.8). */
+  #plan: { plan: SharkPlan; revealAtMs: number } | null = null;
+  readonly tips = new TipBook();
   #feed: SharkFeedEntry[] = [];
   #lastActions: string[] = [];
   #ticking = false;
@@ -160,6 +168,8 @@ export class SharkService {
     if (!chain) return;
     this.#script = initialScript();
     this.#planId = null;
+    this.#plan = null;
+    this.tips.clear();
     await this.#refreshHbar();
     const inv = this.d.shark;
     const tinybars = topUp(this.d.game.sharkStartTinybars, inv.tinybars);
@@ -187,7 +197,9 @@ export class SharkService {
     }
     this.#script = initialScript();
     this.#planId = null;
-    this.d.bus.publish({ shark: true, players: expired });
+    this.#plan = null;
+    this.tips.clear();
+    this.d.bus.publish({ shark: true, players: expired, round: true });
   }
 
   async #fund(tinybars: bigint, units: bigint): Promise<void> {
@@ -294,7 +306,10 @@ export class SharkService {
       const { call } = parseToolCall(decision.call);
       this.#script = decision.next;
       await this.#execute(call, round, summary, nowMs);
-      if (this.#script.phase === 'idle') this.#planId = null;
+      if (this.#script.phase === 'idle') {
+        this.#planId = null;
+        this.#plan = null;
+      }
       this.#lastActions = [describe(call), ...this.#lastActions].slice(0, 5);
       return call;
     } catch (err) {
@@ -350,6 +365,7 @@ export class SharkService {
           nowMs: now,
         });
         this.#planId = id;
+        this.#plan = { plan, revealAtMs: now + call.horizonSeconds * 1000 };
         return;
       }
       case 'dump': {
@@ -362,6 +378,7 @@ export class SharkService {
           { roundId, planId, tool: 'dump', tokens: result.diam, hbar: result.hbar, taxDiam: result.taxDiam, txId: result.txId },
           round.id,
         );
+        await this.#tip(round, now);
         return;
       }
       case 'buy': {
@@ -415,11 +432,43 @@ export class SharkService {
           round.id,
         );
         this.d.bus.publish({ players: [playerId], shark: true });
+        await this.#tip(round, now);
         return;
       }
       case 'wait':
         return this.#wait(call.reason ?? 'waiting', round.id);
     }
+  }
+
+  /**
+   * PRP §4.8: a planned action ran, so every loyal holder (streak multiplier
+   * >= 2.0, people only: bots have no screen) gets the plan's real intent.
+   */
+  async #tip(round: RoundRow, now: number): Promise<void> {
+    const running = this.#plan;
+    if (!running || running.plan.roundId !== round.id.toString()) return;
+    const roundSeconds = this.d.rounds.roundSeconds(round);
+    const [players, positions, streaks] = await Promise.all([
+      readyPlayers(this.d.pool),
+      allPositions(this.d.pool),
+      streaksOfRound(this.d.pool, round.id),
+    ]);
+    const units = new Map(positions.map((p) => [p.player_id, p.token_units]));
+    const loyal = players
+      .filter((p) => {
+        const start = streaks.get(p.id)?.streakStartMs ?? null;
+        return p.kind === 'human' && (units.get(p.id) ?? 0n) > 0n && start != null && isLoyal(streakMultiplier(start, now, roundSeconds));
+      })
+      .map((p) => p.id);
+    if (loyal.length === 0) return;
+    this.tips.give(loyal, {
+      planId: running.plan.planId,
+      intent: running.plan.intent,
+      text: tipText(running.plan.intent, (running.revealAtMs - now) / 1000),
+      atMs: ms(now),
+      revealAtMs: ms(running.revealAtMs),
+    });
+    this.d.bus.publish({ players: loyal });
   }
 
   /** Plans whose horizon passed (or all at round end) are revealed on HCS. */

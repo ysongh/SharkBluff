@@ -1,9 +1,11 @@
 import type { FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
+import type { VerifyResponse } from '@shark-bluff/core';
 import type { BotRunner } from '../bots/runner.ts';
 import { playerBySessionHash, type PlayerRow } from '../db/repos/players.ts';
 import type { GameBus } from '../game/bus.ts';
 import type { JoinService } from '../game/join.ts';
+import type { LockService } from '../game/locks.ts';
 import type { Rounds } from '../game/rounds.ts';
 import type { StateService } from '../game/state.ts';
 import type { TradeService } from '../game/trading.ts';
@@ -18,6 +20,8 @@ export interface RouteServices {
   rounds: Rounds;
   bus: GameBus;
   bots: BotRunner;
+  locks: LockService;
+  verify: (roundId: string) => Promise<VerifyResponse>;
   defaultRoundSeconds: number;
   defaultBotCount: number;
   adminToken: string | null;

@@ -62,7 +62,8 @@ export async function buildSummary(
     const start = streaks.get(player.id)?.streakStartMs ?? null;
     const multiplier = start == null ? 100 : streakMultiplier(start, nowMs, roundSeconds);
     holdersByMultiplier[(multiplier / 100).toString()] = (holdersByMultiplier[(multiplier / 100).toString()] ?? 0) + 1;
-    if (units >= d.game.minHoldUnits) {
+    // A locked player is frozen on Hedera and could not accept an offer.
+    if (units >= d.game.minHoldUnits && !byId.get(player.id)?.chain_frozen) {
       candidates.push({
         playerId: player.id,
         handle: player.handle,

@@ -151,6 +151,10 @@ const GameEnv = z.object({
   MIN_HOLD: diamAmount.default('10'),
   FORFEIT_MODE: z.enum(['all', 'proportional']).default('all'),
   CASHOUT_BUFFER: z.coerce.number().int().min(0).default(60),
+  CASHOUT_SECONDS: z.coerce.number().int().min(0).max(3_600).default(120),
+  // Recipients per POT payout transfer: one debit + 9 credits fits a 10-entry list until S6 measures the limit.
+  PAYOUT_BATCH_SIZE: z.coerce.number().int().min(1).max(50).default(9),
+  PAYOUT_TO_BOTS: z.enum(['true', 'false']).default('true'),
   SNAPSHOT_COUNT: z.coerce.number().int().min(0).max(20).default(3),
   SNAPSHOT_BONUS_SECONDS: z.coerce.number().min(0).optional(),
   CRASH_DROP_PCT: z.coerce.number().gt(0).lt(100).default(8),
@@ -178,6 +182,11 @@ export interface GameConfig {
   minHoldUnits: bigint;
   forfeitMode: ForfeitMode;
   cashoutBufferSeconds: number;
+  /** PRP §4.9: how long sells stay tax-free after a round ends. */
+  cashoutSeconds: number;
+  payoutBatchSize: number;
+  /** false: bots keep their points but do not share the pot. */
+  payoutToBots: boolean;
   snapshotCount: number;
   /** null: 5% of the round (PRP §13: 0.05 × ROUND_SECONDS). */
   snapshotBonusSeconds: number | null;
@@ -217,6 +226,9 @@ export function parseGameConfig(env: Env): GameConfig {
     minHoldUnits: diamToUnits(e.MIN_HOLD),
     forfeitMode: e.FORFEIT_MODE,
     cashoutBufferSeconds: e.CASHOUT_BUFFER,
+    cashoutSeconds: e.CASHOUT_SECONDS,
+    payoutBatchSize: e.PAYOUT_BATCH_SIZE,
+    payoutToBots: e.PAYOUT_TO_BOTS === 'true',
     snapshotCount: e.SNAPSHOT_COUNT,
     snapshotBonusSeconds: e.SNAPSHOT_BONUS_SECONDS ?? null,
     crash: {
@@ -244,6 +256,7 @@ const HEDERA_VARS = [
   'HOUSE_ID',
   'HOUSE_KEY',
   'POT_ID',
+  'POT_KEY',
   'SHARK_ID',
   'SHARK_KEY',
   'TOKEN_ID',
@@ -258,6 +271,7 @@ const HederaEnv = z.object({
   HOUSE_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   HOUSE_KEY: z.string(),
   POT_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  POT_KEY: z.string(),
   SHARK_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   SHARK_KEY: z.string(),
   TOKEN_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
@@ -272,7 +286,8 @@ export interface HederaConfig {
   operator: Signer;
   /** Treasury and market maker; pays network fees for player trades (PRP §5). */
   house: Signer;
-  potId: string;
+  /** Fee collector; sends the round-end payouts and pays their fees (PRP §4.9). */
+  pot: Signer;
   /** The agent: pays for its own trades and HCS messages (PRP §5). */
   shark: Signer;
   tokenId: string;
@@ -308,7 +323,7 @@ export function parseHederaConfig(env: Env): HederaSetting {
       mirrorUrl: e.MIRROR_URL,
       operator: signer('OPERATOR_KEY', e.OPERATOR_ID, e.OPERATOR_KEY, e.OPERATOR_KEY_TYPE),
       house: signer('HOUSE_KEY', e.HOUSE_ID, e.HOUSE_KEY),
-      potId: e.POT_ID,
+      pot: signer('POT_KEY', e.POT_ID, e.POT_KEY),
       shark: signer('SHARK_KEY', e.SHARK_ID, e.SHARK_KEY),
       tokenId: e.TOKEN_ID,
       topicId: e.HCS_TOPIC_ID,

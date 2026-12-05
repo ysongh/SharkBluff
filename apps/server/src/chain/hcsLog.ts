@@ -20,7 +20,11 @@ export type HcsType =
   | 'shark_plan_commit'
   | 'shark_action'
   | 'rumor'
-  | 'shark_plan_reveal';
+  | 'shark_plan_reveal'
+  | 'lock'
+  | 'unlock'
+  | 'round_payouts'
+  | 'round_end';
 
 /** JSON-safe payload values only (bigints must already be strings). */
 export type HcsPayload = Record<string, unknown>;

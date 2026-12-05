@@ -8,7 +8,13 @@ export type ChainOpKind =
   | 'shark_dump'
   | 'shark_buy'
   | 'fund'
-  | 'hcs_message';
+  | 'hcs_message'
+  | 'lock'
+  | 'unlock_schedule'
+  | 'unlock'
+  | 'payout'
+  | 'fee_waive'
+  | 'fee_restore';
 export type ChainOpStatus = 'pending' | 'success' | 'failed' | 'unknown';
 
 /** JSON-safe: bigints are stored as decimal strings. */
@@ -85,4 +91,32 @@ export async function latestOpOf(db: Db, playerId: bigint, kind: ChainOpKind): P
     [playerId, kind],
   );
   return rows[0] ?? null;
+}
+
+/** Whether any operation of these kinds still has an unknown outcome. */
+export async function hasOpenOps(db: Db, kinds: ChainOpKind[]): Promise<boolean> {
+  const { rows } = await db.query<{ open: boolean }>(
+    `select exists (select 1 from sharkbluff.chain_ops where status in ('pending', 'unknown') and kind = any($1::text[])) as open`,
+    [kinds],
+  );
+  return rows[0]?.open ?? false;
+}
+
+/** The latest operation of a kind for one round (and payout batch), matched on its request. */
+export async function roundOpOf(db: Db, kind: ChainOpKind, roundId: bigint, batch?: number): Promise<ChainOpRow | null> {
+  const { rows } = await db.query<ChainOpRow>(
+    `select ${COLUMNS} from sharkbluff.chain_ops
+      where kind = $1 and request_json->>'roundId' = $2 and ($3::text is null or request_json->>'batch' = $3)
+      order by id desc limit 1`,
+    [kind, roundId.toString(), batch == null ? null : String(batch)],
+  );
+  return rows[0] ?? null;
+}
+
+/** Players with an operation whose outcome is not known yet (reconciliation leaves them alone). */
+export async function playersWithOpenOps(db: Db): Promise<Set<bigint>> {
+  const { rows } = await db.query<{ player_id: bigint }>(
+    `select distinct player_id from sharkbluff.chain_ops where status in ('pending', 'unknown') and player_id is not null`,
+  );
+  return new Set(rows.map((r) => r.player_id));
 }

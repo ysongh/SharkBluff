@@ -50,3 +50,16 @@ export async function markPlanRevealed(db: Db, id: bigint, nowMs: number, txId: 
   );
   return rowCount === 1;
 }
+
+/** A round's plans for the Verify page: a plan's contents only once it has been revealed on HCS. */
+export async function plansOfRound(
+  db: Db,
+  roundId: bigint,
+): Promise<Array<PlanRow & { reveal_tx_id: string | null; revealed_plan: SharkPlan | null }>> {
+  const { rows } = await db.query<PlanRow & { reveal_tx_id: string | null; revealed_plan: SharkPlan | null }>(
+    `select ${COLUMNS}, reveal_tx_id, case when revealed_ms is not null then reveal_json end as revealed_plan
+       from sharkbluff.shark_plans where round_id = $1 order by id`,
+    [roundId],
+  );
+  return rows;
+}
