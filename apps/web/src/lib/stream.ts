@@ -42,6 +42,8 @@ class GameStore {
     if (diff.trade && !prev.trades.some((t) => t.id === diff.trade!.id)) next.trades = [diff.trade, ...prev.trades].slice(0, 25);
     if (diff.leaderboard) next.leaderboard = diff.leaderboard;
     if ('me' in diff) next.me = diff.me ?? null;
+    if ('shark' in diff) next.shark = diff.shark ?? null;
+    if (diff.events) next.events = diff.events;
     this.#set({ state: next, connection: 'live', skewMs: Date.now() - Number(diff.serverTimeMs) });
   }
 

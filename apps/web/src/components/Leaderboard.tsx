@@ -41,9 +41,14 @@ export function TradeFeed({ trades }: { trades: TradeEntry[] }) {
           {trades.map((t) => (
             <li key={t.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-900/50 px-3 py-2">
               <span className="text-slate-200">
-                <span className={t.kind === 'buy' ? 'font-bold text-emerald-300' : 'font-bold text-rose-300'}>{t.kind}</span>{' '}
-                <span className="font-semibold">{t.handle}</span> {short(t.diam)} DIAM for {short(t.hbar, 4)} HBAR
-                {t.kind === 'sell' && <span className="text-amber-300"> (tax {t.taxDiam})</span>}
+                <span className={t.kind === 'buy' ? 'font-bold text-emerald-300' : 'font-bold text-rose-300'}>
+                  {t.kind === 'offer' ? 'sold to the Shark' : t.kind}
+                </span>{' '}
+                <span className={t.playerId === null ? 'font-semibold text-rose-200' : 'font-semibold'}>
+                  {t.playerId === null ? '🦈 Shark' : t.handle}
+                </span>{' '}
+                {short(t.diam)} DIAM for {short(t.hbar, 4)} HBAR
+                {t.kind !== 'buy' && <span className="text-amber-300"> (tax {t.taxDiam})</span>}
               </span>
               <a href={t.txUrl} target="_blank" rel="noreferrer" className="shrink-0 text-xs text-sky-300 underline">
                 Hashscan

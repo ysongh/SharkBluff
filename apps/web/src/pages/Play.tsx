@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { GameState, MeState } from '@shark-bluff/core';
+import { EventsBar } from '../components/EventsBar.tsx';
 import { Leaderboard, TradeFeed } from '../components/Leaderboard.tsx';
 import { MyPanel } from '../components/MyPanel.tsx';
+import { Offers } from '../components/Offers.tsx';
 import { PriceChart } from '../components/PriceChart.tsx';
+import { SharkPanel } from '../components/SharkPanel.tsx';
 import { TradeBox } from '../components/TradeBox.tsx';
 import { clock, short } from '../lib/format.ts';
 
@@ -18,13 +21,16 @@ export function Play({ state, me, skewMs }: { state: GameState; me: MeState; ske
       </header>
 
       <Welcome me={me} />
+      <EventsBar events={state.events} skewMs={skewMs} />
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[1.6fr_1fr]">
         <div className="space-y-4">
           <PriceChart points={state.chart} market={state.market} />
+          {state.shark && <SharkPanel shark={state.shark} />}
           <TradeFeed trades={state.trades} />
         </div>
         <div className="space-y-4">
+          <Offers offers={me.offers} skewMs={skewMs} />
           <MyPanel me={me} round={state.round} skewMs={skewMs} />
           <TradeBox me={me} />
           <Leaderboard rows={state.leaderboard} meId={me.playerId} />

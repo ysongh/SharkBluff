@@ -48,6 +48,8 @@ export const api = {
   buy: (hbar: string, requestId: string) => request<TradeResult | Pending>('POST', '/api/buy', { hbar, requestId }),
   sellPreview: (tokens: string) => request<SellPreview>('POST', '/api/sell', { tokens, dryRun: true }),
   sell: (tokens: string, requestId: string) => request<TradeResult | Pending>('POST', '/api/sell', { tokens, requestId }),
+  acceptOffer: (id: string) => request<TradeResult | Pending>('POST', `/api/offers/${encodeURIComponent(id)}/accept`, {}),
+  declineOffer: (id: string) => request<{ ok: true }>('POST', `/api/offers/${encodeURIComponent(id)}/decline`, {}),
 };
 
 export const isPending = (r: TradeResult | Pending): r is Pending => 'status' in r && r.status === 'pending';
