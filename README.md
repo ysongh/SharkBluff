@@ -24,6 +24,9 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
    `curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"seconds":600}' http://127.0.0.1:8787/api/admin/round/start`.
 7. `pnpm check:core-loop`: one real join, buy and sell on testnet through the server; prints the
    tx IDs and the measured join latency. It keeps its test player (handle `p1-…`).
+8. Bots: `curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"count":8}' http://127.0.0.1:8787/api/admin/bots`
+   creates custodial bot players (each funded with START_HBAR by OPERATOR). Bots, the Shark and
+   the game clock (snapshots, crashes, round end) run on their own while a round is live.
 
 ## Supabase connection setup
 
@@ -79,5 +82,11 @@ database. The server needs no persistent volume.
   record and logs `taxMismatch` in the ledger if the network assessed something else.
 - Trades run one at a time (one server instance), so each is priced on the latest supply. Expect
   a few seconds per trade while Hedera reaches consensus.
-- Rounds in Phase 1 only start (admin) and stop accruing at their end; payouts, the fee waiver and
-  the cash-out window arrive in Phase 3. ENS names are shown as pending until Phase 4.
+- Rounds start (admin) and stop accruing at their end; payouts, the fee waiver and the cash-out
+  window arrive in Phase 3. ENS names are shown as pending until Phase 4.
+- The Shark runs in scripted mode (Phase 2); `SHARK_MODE=llm` arrives in Phase 4. At round start it is
+  topped up to `SHARK_START_TOKENS` / `SHARK_START_HBAR`, not given a fresh grant every round.
+- With the PRP defaults, the Shark alone can move the price at most about 7.8% inside the 60 s crash
+  window (10% of its DIAM per 20 s tick, 20% tax), just under `CRASH_DROP_PCT=8`: a crash also needs
+  other sellers. For demo rounds, `CRASH_DROP_PCT=6` or `SHARK_TICK_SECONDS=10` makes one likely.
+- The diamond bot's early M lock waits for locks (Phase 3).

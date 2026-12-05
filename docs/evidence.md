@@ -28,3 +28,11 @@ ENS publishes this name as the ENSv2-readiness check (docs.ens.domains/web/ensv2
 
 No entries yet. `pnpm check:core-loop` (one real join, buy and sell through the server) is
 BLOCKED: no `DATABASE_URL` and no Hedera credentials are configured, so nothing was submitted.
+
+## Phase 2 (2026-12-04)
+
+### Hedera testnet
+
+No entries yet. The Shark's funding, trades, offers and HCS messages, the bots' accounts and the
+game's HCS log were exercised only against a fake gateway in tests. Every testnet step is BLOCKED:
+no `.env.local` (Hedera credentials, `DATABASE_URL`) is configured, so nothing was submitted.
