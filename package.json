@@ -18,9 +18,11 @@
     "spike:s4": "tsx scripts/spikes/s4-fee-schedule.ts",
     "spike:s5": "tsx scripts/spikes/s5-ens-subname.ts",
     "spike:s6": "tsx scripts/spikes/s6-limits-and-accounts.ts",
+    "ens:setup": "tsx scripts/ens-setup.ts",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "db:check": "tsx scripts/db-check.ts",
     "check:core-loop": "tsx scripts/check-core-loop.ts",
+    "check:llm": "tsx scripts/check-llm.ts",
     "e2e": "tsx scripts/e2e-testnet.ts"
   },
   "devDependencies": {

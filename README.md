@@ -3,8 +3,8 @@
 The shark bluffs. Hold, and the sellers pay you.
 
 A hold-to-earn web game against an AI "Shark", on Hedera testnet with ENS names on Sepolia.
-Built during ETHGlobal Agentic Markets. **Status: Phase 3 (locks, tips, round end, Verify page),
-not yet run on testnet.** The spec is [PRP-shark-bluff.md](PRP-shark-bluff.md); process rules are
+Built during ETHGlobal Agentic Markets. **Status: Phase 4 (ENS names and records, LLM Shark mode,
+deployment files), not yet run on testnet, Sepolia or a deployed stack.** The spec is [PRP-shark-bluff.md](PRP-shark-bluff.md); process rules are
 in [AGENTS.md](AGENTS.md).
 
 ## How a round plays
@@ -20,6 +20,9 @@ in [AGENTS.md](AGENTS.md).
   hash. Then the exit tax is switched off for a tax-free **cash-out window**, then back on.
 - **Verify** (`/verify/<round>`): the browser re-reads the round's HCS messages from the public
   mirror node and recomputes the snapshot commit, every Shark plan and the payout split.
+- **ENS** (Sepolia): every player gets `<handle>.<parent>` and the Shark gets `shark.<parent>`,
+  with reputation records updated at each round end. The UI reads them live (`/shark` for the
+  Shark's profile, badges for players).
 
 ## Setup
 
@@ -29,7 +32,10 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
 2. `cp .env.example .env.local`, then fill in `.env.local` locally (never commit it, never paste it anywhere):
    - `OPERATOR_ID` / `OPERATOR_KEY`: a Hedera **testnet** account with HBAR.
    - Database settings: see [Supabase connection setup](#supabase-connection-setup).
-   - ENS (Sepolia, for spike S5): `SEPOLIA_RPC_URL`, `ENS_PARENT_NAME`, `ENS_OWNER_PRIVATE_KEY`.
+   - ENS (Sepolia): `SEPOLIA_RPC_URL`, `ENS_PARENT_NAME`, `ENS_OWNER_PRIVATE_KEY` (the parent
+     name's owner, with Sepolia ETH). Without them, names are shown as pending and nothing is written.
+   - LLM Shark (optional): `SHARK_MODE=llm` and `ANTHROPIC_API_KEY` (Claude Opus 5.5 by default;
+     `LLM_MODEL` to change it), or `LLM_PROVIDER=openai` with `OPENAI_API_KEY` and `LLM_MODEL`.
 3. `pnpm run setup`: creates HOUSE, POT, SHARK, the DIAM token and the HCS topic and writes them
    to `.env.local` (the server signs as POT for payouts, so it needs `POT_KEY` too). It is
    idempotent and never prints keys.
@@ -45,7 +51,38 @@ Requirements: Node `^20.19.0 || >=22.12.0`, pnpm 10.
    the game clock (snapshots, crashes, round end) run on their own while a round is live.
 9. `pnpm e2e`: one fast round (`E2E_ROUND_SECONDS`, default 180) with bots on testnet through the
    real server: a lock with its scheduled unfreeze, payouts, the cash-out window and the Verify
-   checks. It prints PASS/FAIL and every transaction ID with a Hashscan link (about 6 minutes).
+   checks, plus the ENS writes when configured. It prints PASS/FAIL and every transaction ID with
+   a Hashscan or Etherscan link (about 6 minutes; up to 5 more for ENS).
+10. `pnpm ens:setup`: writes `shark.<parent>`'s records on Sepolia (description, url, role, Hedera
+    account, and the ENSIP-26 `agent-context` / `agent-endpoint[web]` records) in one multicall and
+    reads them back. Player records are written by the server's ENS queue.
+11. `pnpm check:llm` (only for `SHARK_MODE=llm`): one decision and two rumor self-checks with the
+    configured model. Three paid API calls.
+
+## Deploy
+
+The web app goes to Netlify and the server to Railway, Render or Fly (PRP §8). Run
+`pnpm db:migrate` against the production `DATABASE_URL` first: the server refuses to start with
+pending migrations.
+
+**Server** (Docker, built from the repository root with `apps/server/Dockerfile`):
+
+- Railway: a service from this repo; set the Dockerfile path to `apps/server/Dockerfile`.
+- Render: a Docker web service; Dockerfile path `apps/server/Dockerfile`, Docker context `.`.
+- Fly: `fly launch --dockerfile apps/server/Dockerfile` from the repository root.
+- Environment: everything in `.env.example` that applies (Hedera, database, server, ENS, LLM),
+  plus `NODE_ENV=production`, `TRUST_PROXY=true` and `PUBLIC_BASE_URL` set to the Netlify site's
+  URL. `DATABASE_CA_CERT` can hold the PEM itself instead of a path. The image listens on
+  `0.0.0.0:8787` (`PORT` overrides it); the health check is `GET /api/health`.
+- Run one server instance: the trade queue, timers and the Shark live in memory.
+
+**Web** (Netlify, base directory `apps/web`):
+
+- Set `API_ORIGIN` to the server's https origin (e.g. `https://sharkbluff-server.up.railway.app`).
+  The build writes `dist/_redirects` so `/api` is proxied to the server and the session cookie
+  stays first-party. Leave `VITE_API_URL` empty.
+- Optional: `VITE_SEPOLIA_RPC_URL` for the live ENS reads. It ships in the browser bundle, so use
+  a public endpoint or one restricted to the site's domain, never a private key.
 
 ## Supabase connection setup
 
@@ -90,7 +127,9 @@ database. The server needs no persistent volume.
 | `pnpm spike:s1` … `pnpm spike:s6` | Phase 0 spikes |
 | `pnpm db:migrate` / `pnpm db:check` | Apply migrations / check the database |
 | `pnpm check:core-loop` | Phase 1 testnet check: join, buy, sell through the real server |
-| `pnpm e2e` | A fast testnet round with bots, locks, payouts and the cash-out window |
+| `pnpm e2e` | A fast testnet round with bots, locks, payouts, the cash-out window and ENS writes |
+| `pnpm ens:setup` | Writes `shark.<parent>`'s base and ENSIP-26 records on Sepolia |
+| `pnpm check:llm` | Live check of the LLM Shark (3 paid API calls) |
 
 ## Known limitations
 
@@ -102,8 +141,17 @@ database. The server needs no persistent volume.
   record and logs `taxMismatch` in the ledger if the network assessed something else.
 - Trades run one at a time (one server instance), so each is priced on the latest supply. Expect
   a few seconds per trade while Hedera reaches consensus.
-- Rounds start by admin. ENS names are shown as pending until Phase 4, and the round-end ENS record
-  updates arrive with ENS in Phase 4.
+- Rounds start by admin.
+- ENS writes (Phase 4) follow S5: Sepolia runs ENSv2, and `<label>.<parent>` records are written to
+  the parent's resolver (keyed by DNS-encoded name) and resolve by wildcard through the Universal
+  Resolver. This is unproven on Sepolia: if the parent owner lacks `ROLE_SET_TEXT` on that resolver,
+  every write fails its simulation (no gas spent) and the names stay pending until the owner picks
+  another ENSv2 subname model. The ENSIP-26 agent keys are a draft standard.
+- The LLM Shark has only been tested against fake providers. Every model output is validated by
+  the same schema and limits as the scripted Shark, invalid output becomes a wait, rumors also pass
+  an LLM self-check, and the model's own reasons for waiting stay off HCS so its plan stays secret.
+- Netlify's proxy may cut the SSE stream now and then; the page reconnects by itself and gets the
+  full state again.
 - The Shark runs in scripted mode (Phase 2); `SHARK_MODE=llm` arrives in Phase 4. At round start it is
   topped up to `SHARK_START_TOKENS` / `SHARK_START_HBAR`, not given a fresh grant every round.
 - With the PRP defaults, the Shark alone can move the price at most about 7.8% inside the 60 s crash

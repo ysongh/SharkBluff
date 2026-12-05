@@ -3,9 +3,11 @@
 // HederaGateway) with its production loops running: the game clock, the
 // Shark, the bots, recovery and the mirror reconciliation. A player joins,
 // buys, takes an S lock (freeze + scheduled unfreeze), and sells tax-free in
-// the cash-out window. Prints PASS/FAIL/BLOCKED, every transaction ID the run
-// created (each with a Hashscan link) and a summary. It creates real players
-// and bots and keeps them (data is never deleted).
+// the cash-out window. With ENS writes configured it also waits for the round's
+// ENS records and reads one back live; with SHARK_MODE=llm the Shark decides with
+// the configured LLM. Prints PASS/FAIL/BLOCKED, every transaction ID the run
+// created (each with a Hashscan or Etherscan link) and a summary. It creates real
+// players and bots and keeps them (data is never deleted).
 //   E2E_ROUND_SECONDS (default 180), E2E_BOTS (default 4: each costs START_HBAR).
 import { randomUUID } from 'node:crypto';
 import {
@@ -18,10 +20,13 @@ import {
   type PayoutLine,
   type VerifyResponse,
 } from '@shark-bluff/core';
+import { ensPublicClient, etherscanTx, readText } from '@shark-bluff/ens';
 import { HederaGateway } from '@shark-bluff/server/chain';
+import { SepoliaEnsWriter } from '@shark-bluff/server/ens';
 import { ConfigError, parseServerConfig } from '@shark-bluff/server/config';
 import { MIGRATIONS_DIR, createPool, migrationStatus, readMigrations } from '@shark-bluff/server/db';
 import { assembleServer } from '@shark-bluff/server/server';
+import { createBrain } from '@shark-bluff/server/llm';
 import { loadEnvLocal } from './lib/env.ts';
 import { Spike, sleep } from './spikes/harness.ts';
 
@@ -46,6 +51,7 @@ await spike.run(async (s: Spike) => {
     if (migrations.pending.length > 0 || migrations.problems.length > 0) s.blocked('migrations are not applied: run `pnpm db:migrate`');
     const { rows: mark } = await pool.query<{ id: bigint | null }>('select max(id) as id from sharkbluff.chain_ops');
     const firstOp = (mark[0]?.id ?? 0n) + 1n;
+    const startedAt = Date.now();
 
     const server = await assembleServer({
       pool,
@@ -59,8 +65,11 @@ await spike.run(async (s: Spike) => {
       trustProxy: false,
       joinLimits: { perIp: 100, global: 100, windowMs: 60_000 },
       ensParentName: config.ensParentName,
+      brain: config.llm ? createBrain(config.llm) : null,
+      ensWriter: config.ensWrites ? new SepoliaEnsWriter(config.ensWrites) : null,
       logLevel: 'warn',
     });
+    s.log(`the Shark runs in ${config.llm ? `llm mode (${config.llm.provider}, ${config.llm.model})` : 'scripted mode'}; ENS writes ${config.ensWrites ? 'on' : 'off'}`);
     let roundId: string | null = null;
     try {
       // A getter: the rounds service changes `current` as the clock runs (TS would keep the narrowing below).
@@ -138,6 +147,20 @@ await spike.run(async (s: Spike) => {
       s.log(`round_end: ${end ? canonicalJson(end.json) : '—'}`);
       s.log(`HCS messages this round: ${verify.messages.length} (sha256 of the log ${sha256Hex(canonicalJson(verify.messages.map((m) => m.json))).slice(0, 16)}…)`);
       if (verify.topicUrl) s.link('topic', verify.topicUrl);
+
+      // 7) ENS (PRP §7): the player's profile and the round's stats reach Sepolia, and read back live.
+      if (config.ensWrites) {
+        const ensDeadline = Date.now() + 300_000;
+        let open = 1;
+        while (open > 0 && Date.now() < ensDeadline) {
+          await sleep(5_000);
+          open = (await pool.query(`select count(*)::int as n from sharkbluff.ens_jobs where status in ('pending', 'sent')`)).rows[0].n;
+        }
+        s.check('ENS record writes drained (one multicall per name)', open === 0, `${open} still open`);
+        const name = joined.player.ens.name as string;
+        const played = await readText(ensPublicClient(config.ensWrites.rpcUrl), name, 'com.sharkbluff.rounds_played');
+        s.check(`${name} reads back rounds_played live`, played != null && Number(played) >= 1, `got ${JSON.stringify(played)}`);
+      }
       return `round ${roundId}: pot ${verify.payouts.potUnits ?? 0} units to ${lines.length} players`;
     } finally {
       await server.close();
@@ -149,9 +172,14 @@ await spike.run(async (s: Spike) => {
       for (const op of ops) s.tx(op.kind, { txId: op.tx_id, status: op.status, stage: 'consensus' });
       const { rows: scheduled } = await pool.query<{ tx_id: string }>(
         `select tx_id from sharkbluff.ledger where kind = 'unlock' and tx_id like '%?scheduled' and json->>'mode' = 'scheduled' and ts_ms >= $1`,
-        [Date.now() - 3_600_000],
+        [startedAt],
       );
       for (const row of scheduled) s.tx('scheduled unfreeze (run by the network)', { txId: row.tx_id, status: 'SUCCESS', stage: 'consensus' });
+      const { rows: ensTxs } = await pool.query<{ name: string; status: string; tx_hash: string }>(
+        `select name, status, tx_hash from sharkbluff.ens_jobs where tx_hash is not null and updated_ms >= $1 order by id`,
+        [startedAt],
+      );
+      for (const row of ensTxs) s.external(`ENS records for ${row.name}`, row.tx_hash, row.status, etherscanTx(row.tx_hash as `0x${string}`));
     }
   } finally {
     chain.close();

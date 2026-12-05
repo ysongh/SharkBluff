@@ -46,3 +46,26 @@ round-end payouts from POT, the fee-schedule waiver and restore, the `lock` / `u
 `round_payouts` / `round_end` HCS messages and the mirror reconciliation were exercised only
 against a fake gateway in tests. `pnpm e2e` and every other testnet step are BLOCKED: no
 `.env.local` (Hedera credentials, `DATABASE_URL`) is configured, so nothing was submitted.
+
+## Phase 4 (2026-12-05)
+
+### Hedera testnet
+
+No entries yet. `pnpm e2e` is BLOCKED: no `.env.local` (Hedera credentials, `DATABASE_URL`).
+
+### ENS (Sepolia)
+
+No transactions yet. `pnpm ens:setup` and the server's ENS queue are BLOCKED on
+`SEPOLIA_RPC_URL`, `ENS_PARENT_NAME` and `ENS_OWNER_PRIVATE_KEY`. The queue was exercised only
+against a fake writer in tests.
+
+### LLM
+
+No live calls. `pnpm check:llm` is BLOCKED: no `ANTHROPIC_API_KEY` (and no other credential
+source) on this machine.
+
+### Deployment
+
+No deployment. Netlify and Railway/Render/Fly need the owner's accounts; the Docker image was not
+built here (the Docker daemon was not running).
+
