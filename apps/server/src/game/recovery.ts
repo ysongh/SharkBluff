@@ -7,7 +7,9 @@
  *     found → apply its result; not found → it can never execute → failed.
  */
 import { TX_VALID_DURATION_MS, txValidStartMs, type ReceiptLookup } from '@shark-bluff/hedera';
+import type { HcsLog } from '../chain/hcsLog.ts';
 import { finishOp, openOps, type ChainOpRow } from '../db/repos/chainOps.ts';
+import type { SharkService } from '../shark/service.ts';
 import { errorText, type GameDeps } from './deps.ts';
 import type { JoinService } from './join.ts';
 import type { TradeService } from './trading.ts';
@@ -17,6 +19,8 @@ const GRACE_MS = 15_000;
 /** Mirror lag margin after a transaction's valid window closes. */
 const MIRROR_MARGIN_MS = 60_000;
 
+const big = (value: unknown): bigint => BigInt(String(value));
+
 export class Recovery {
   #timer: NodeJS.Timeout | null = null;
   #running = false;
@@ -25,6 +29,8 @@ export class Recovery {
     private readonly d: GameDeps,
     private readonly join: JoinService,
     private readonly trades: TradeService,
+    private readonly hcs: HcsLog,
+    private readonly shark: SharkService,
   ) {}
 
   start(intervalMs = 10_000): void {
@@ -68,47 +74,74 @@ export class Recovery {
   async #resolve(op: ChainOpRow): Promise<boolean> {
     const outcome = await this.#lookup(op.tx_id);
     if (!outcome) return false;
-    const playerId = op.player_id!;
-    const request = op.request_json;
+    const r = op.request_json;
 
     if (outcome.status !== 'SUCCESS') {
-      if (op.kind === 'account_create') await this.join.fail(playerId, op.id, outcome.status);
+      if (op.kind === 'account_create') await this.join.fail(op.player_id!, op.id, outcome.status);
       else await finishOp(this.d.pool, op.id, { status: 'failed', error: outcome.status, nowMs: this.d.now() });
       this.d.log.info({ txId: op.tx_id, status: outcome.status }, 'recovery: operation did not succeed');
       return true;
     }
 
+    // The record is not re-read: amounts come from the transfer list that was signed.
+    const base = { opId: op.id, txId: op.tx_id, latencyMs: 0, actual: null };
     switch (op.kind) {
       case 'account_create':
         if (!outcome.accountId) throw new Error('successful account creation without an account ID');
-        await this.join.finalize(playerId, op.id, op.tx_id, outcome.accountId, null);
+        await this.join.finalize(op.player_id!, op.id, op.tx_id, outcome.accountId, null);
         break;
       case 'buy':
         await this.trades.serialized(() =>
-          this.trades.applyBuy({
-            opId: op.id,
-            playerId,
-            txId: op.tx_id,
-            units: BigInt(String(request.units)),
-            costTinybars: BigInt(String(request.costTinybars)),
-            latencyMs: 0,
-          }),
+          this.trades.applyBuy({ ...base, playerId: op.player_id!, units: big(r.units), costTinybars: big(r.costTinybars) }),
         );
         break;
       case 'sell':
-        // The record is not re-read: amounts come from the transfer list that was signed.
         await this.trades.serialized(() =>
           this.trades.applySell({
-            opId: op.id,
-            playerId,
-            txId: op.tx_id,
-            units: BigInt(String(request.units)),
-            refundTinybars: BigInt(String(request.refundTinybars)),
-            predictedTaxUnits: BigInt(String(request.predictedTaxUnits)),
-            actual: null,
-            latencyMs: 0,
+            ...base,
+            playerId: op.player_id!,
+            units: big(r.units),
+            refundTinybars: big(r.refundTinybars),
+            predictedTaxUnits: big(r.predictedTaxUnits),
           }),
         );
+        break;
+      case 'shark_dump':
+      case 'shark_buy':
+        await this.trades.serialized(() =>
+          this.trades.applySharkTrade({
+            ...base,
+            kind: op.kind as 'shark_dump' | 'shark_buy',
+            units: big(r.units),
+            tinybars: big(r.tinybars),
+            predictedTaxUnits: big(r.predictedTaxUnits),
+          }),
+        );
+        break;
+      case 'offer_accept':
+        await this.trades.serialized(() =>
+          this.trades.applyOfferAccept({
+            ...base,
+            playerId: op.player_id!,
+            offerId: big(r.offerId),
+            units: big(r.units),
+            tinybars: big(r.tinybars),
+            predictedTaxUnits: big(r.predictedTaxUnits),
+          }),
+        );
+        break;
+      case 'fund':
+        await this.trades.serialized(() => this.shark.applyFunding(op.id, op.tx_id, big(r.tinybars), big(r.units)));
+        break;
+      case 'hcs_message':
+        await this.hcs.record(op.id, {
+          txId: op.tx_id,
+          type: String(r.type),
+          message: String(r.message),
+          roundId: r.roundId == null ? null : big(r.roundId),
+          sequence: outcome.topicSequenceNumber ?? null,
+          consensusTs: null,
+        });
         break;
     }
     this.d.log.info({ txId: op.tx_id, kind: op.kind }, 'recovery: applied a confirmed operation');

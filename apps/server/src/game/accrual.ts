@@ -13,7 +13,7 @@ import {
 } from '@shark-bluff/core';
 import type { PositionRow } from '../db/repos/positions.ts';
 import type { RoundRow } from '../db/repos/rounds.ts';
-import { streakOf } from '../db/repos/streaks.ts';
+import { saveStreak, streakOf } from '../db/repos/streaks.ts';
 import type { Db } from '../db/tx.ts';
 import { toMs } from '../lib/util.ts';
 
@@ -53,6 +53,24 @@ export async function settledStreak(
 ): Promise<StreakState> {
   const state = (await streakOf(db, playerId, round.id, { forUpdate: true })) ?? freshStreak(nowMs);
   return settle(state, settleContext(round, position, nowMs), nowMs);
+}
+
+/**
+ * Adds a flat bonus (snapshot §4.6, survivor §4.7) to a player's unpaid points
+ * in the round, settling accrual first. Returns the new state.
+ */
+export async function addBonus(
+  db: Db,
+  playerId: bigint,
+  round: RoundRow,
+  position: PositionRow | null,
+  bonusMp: bigint,
+  nowMs: number,
+): Promise<StreakState> {
+  const state = await settledStreak(db, playerId, round, position, nowMs);
+  const next = { ...state, unpaidMp: state.unpaidMp + bonusMp };
+  await saveStreak(db, playerId, round.id, next);
+  return next;
 }
 
 export interface LiveScore {

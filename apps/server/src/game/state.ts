@@ -7,7 +7,10 @@ import {
   formatUnits,
   nextTierAtMs,
   pointsPerSecond,
+  quoteOfferAccept,
+  type EventsInfo,
   type GameState,
+  type OfferInfo,
   type LeaderboardRow,
   type MeState,
   type PlayerInfo,
@@ -17,14 +20,18 @@ import {
 } from '@shark-bluff/core';
 import { hashscan } from '@shark-bluff/hedera';
 import { latestOpOf } from '../db/repos/chainOps.ts';
+import { openOffersOf } from '../db/repos/offers.ts';
 import { joinTxOf, recentTrades, type TradeRow } from '../db/repos/ledger.ts';
 import { playerById, readyPlayers, type PlayerRow } from '../db/repos/players.ts';
 import { allPositions, positionOf, type PositionRow } from '../db/repos/positions.ts';
 import { streaksOfRound } from '../db/repos/streaks.ts';
 import { diam, hbar, ms, toMs } from '../lib/util.ts';
 import { activeLock, liveScore } from './accrual.ts';
+import type { SharkService } from '../shark/service.ts';
 import type { Change } from './bus.ts';
+import type { Crashes } from './crashes.ts';
 import type { GameDeps } from './deps.ts';
+import type { Snapshots } from './snapshots.ts';
 
 const LEADERBOARD_SIZE = 20;
 const TRADES_SHOWN = 25;
@@ -47,11 +54,12 @@ export function playerInfo(p: PlayerRow, joinTxId: string | null): PlayerInfo {
 }
 
 export function tradeEntry(t: TradeRow): TradeEntry {
+  const kind = t.kind === 'offer_accept' ? 'offer' : t.kind === 'buy' || t.kind === 'shark_buy' ? 'buy' : 'sell';
   return {
     id: t.tx_id,
-    kind: t.kind,
-    playerId: t.player_id.toString(),
-    handle: t.handle,
+    kind,
+    playerId: t.player_id?.toString() ?? null,
+    handle: t.handle ?? 'Shark',
     diam: diam(t.token_units < 0n ? -t.token_units : t.token_units),
     hbar: hbar(t.tinybars < 0n ? -t.tinybars : t.tinybars),
     taxDiam: diam(t.fee_units),
@@ -70,7 +78,34 @@ export class StateService {
   /** One leaderboard computation per change, shared by every SSE connection. */
   readonly #perChange = new WeakMap<Change, Promise<Snapshot>>();
 
+  /** Set once the event services exist (they are built after this one). */
+  sources: { snapshots?: Snapshots; crashes?: Crashes; shark?: SharkService } = {};
+
   constructor(private readonly d: GameDeps) {}
+
+  events(): EventsInfo {
+    const chain = this.d.chain;
+    return {
+      topicId: chain?.topicId ?? null,
+      topicUrl: chain ? hashscan.topic('testnet', chain.topicId) : null,
+      snapshot: this.sources.snapshots?.info(this.d.rounds.display) ?? null,
+      crash: this.sources.crashes?.info() ?? null,
+    };
+  }
+
+  async #offers(playerId: bigint, now: number): Promise<OfferInfo[]> {
+    return (await openOffersOf(this.d.pool, playerId, now)).map((o) => {
+      const quote = quoteOfferAccept({ units: o.tokens, priceTinybarsPerToken: o.price, tax: this.d.game.tax });
+      return {
+        id: o.id.toString(),
+        diam: diam(o.tokens),
+        priceHbar: hbar(o.price),
+        totalHbar: hbar(quote.playerReceivesTinybars),
+        taxDiam: diam(quote.taxUnits),
+        expiresMs: ms(o.expires_ms),
+      };
+    });
+  }
 
   async playerInfoOf(p: PlayerRow): Promise<PlayerInfo> {
     const joinTx = p.status === 'ready' ? await joinTxOf(this.d.pool, p.id) : null;
@@ -152,6 +187,7 @@ export class StateService {
       pointsAtMs: ms(now),
       pointsPerSecond: score.streakStartMs == null || !live ? '0' : pointsPerSecond(units, score.multiplier),
       locked: lock && position?.lock_tier ? { untilMs: ms(lock.untilMs), tier: position.lock_tier } : null,
+      offers: await this.#offers(playerId, now),
     };
   }
 
@@ -166,6 +202,8 @@ export class StateService {
       trades: snapshot.trades,
       leaderboard: snapshot.leaderboard,
       me: viewerId == null ? null : await this.me(viewerId),
+      shark: this.sources.shark?.info() ?? null,
+      events: this.events(),
       rules: {
         forfeitMode: this.d.game.forfeitMode,
         minHoldDiam: diam(this.d.game.minHoldUnits),
@@ -181,6 +219,8 @@ export class StateService {
     if (change.chartPoint) out.chartPoint = change.chartPoint;
     if (change.trade) out.trade = change.trade;
     if (change.round) out.round = this.d.rounds.info(this.d.rounds.display);
+    if (change.shark) out.shark = this.sources.shark?.info() ?? null;
+    if (change.events || change.round) out.events = this.events();
     if (change.leaderboard) {
       let shared = this.#perChange.get(change);
       if (!shared) {

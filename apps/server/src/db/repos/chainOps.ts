@@ -1,6 +1,14 @@
 import type { Db } from '../tx.ts';
 
-export type ChainOpKind = 'account_create' | 'buy' | 'sell';
+export type ChainOpKind =
+  | 'account_create'
+  | 'buy'
+  | 'sell'
+  | 'offer_accept'
+  | 'shark_dump'
+  | 'shark_buy'
+  | 'fund'
+  | 'hcs_message';
 export type ChainOpStatus = 'pending' | 'success' | 'failed' | 'unknown';
 
 /** JSON-safe: bigints are stored as decimal strings. */

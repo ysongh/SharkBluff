@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
+import type { BotRunner } from '../bots/runner.ts';
 import { playerBySessionHash, type PlayerRow } from '../db/repos/players.ts';
 import type { GameBus } from '../game/bus.ts';
 import type { JoinService } from '../game/join.ts';
@@ -16,7 +17,9 @@ export interface RouteServices {
   state: StateService;
   rounds: Rounds;
   bus: GameBus;
+  bots: BotRunner;
   defaultRoundSeconds: number;
+  defaultBotCount: number;
   adminToken: string | null;
   secureCookies: boolean;
 }

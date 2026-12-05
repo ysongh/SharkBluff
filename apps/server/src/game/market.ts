@@ -1,8 +1,8 @@
-import { spotPriceTinybars, type ChartPoint, type MarketInfo } from '@shark-bluff/core';
+import { spotPriceTinybars, type ChartPoint, type MarketInfo, type PricePoint } from '@shark-bluff/core';
 import { DIAM, hashscan } from '@shark-bluff/hedera';
 import type { ChainGateway } from '../chain/gateway.ts';
 import type { GameConfig } from '../config.ts';
-import { recentTrades } from '../db/repos/ledger.ts';
+import { priceHistory } from '../db/repos/ledger.ts';
 import type { Db } from '../db/tx.ts';
 import { diam, hbar, ms } from '../lib/util.ts';
 
@@ -17,6 +17,8 @@ export class Market {
   houseUnits: bigint = DIAM.supplyUnits;
   potUnits = 0n;
   history: ChartPoint[] = [];
+  /** The same prices as bigint tinybars, for crash detection (PRP §4.7) and bots. */
+  points: PricePoint[] = [];
 
   constructor(private readonly game: GameConfig) {}
 
@@ -28,18 +30,19 @@ export class Market {
     return spotPriceTinybars(this.game.curve, this.circulatingUnits);
   }
 
-  async load(db: Db, chain: ChainGateway | null, nowMs: number): Promise<void> {
+  async load(db: Db, chain: ChainGateway | null, nowMs: number): Promise<{ sharkUnits: bigint | null }> {
+    let sharkUnits: bigint | null = null;
     if (chain) {
       const balances = await chain.balances();
       if (balances.houseUnits != null) this.houseUnits = balances.houseUnits;
       if (balances.potUnits != null) this.potUnits = balances.potUnits;
+      sharkUnits = balances.sharkUnits;
     }
-    const trades = await recentTrades(db, CHART_POINTS);
-    this.history = trades
-      .reverse()
-      .filter((t) => t.price_after != null)
-      .map((t) => ({ atMs: t.ts_ms.toString(), priceHbar: hbar(BigInt(t.price_after!)) }));
+    const prices = await priceHistory(db, CHART_POINTS);
+    this.points = prices.map((p) => ({ atMs: Number(p.ts_ms), price: BigInt(p.price) }));
+    this.history = this.points.map((p) => ({ atMs: ms(p.atMs), priceHbar: hbar(p.price) }));
     if (this.history.length === 0) this.pushPrice(nowMs);
+    return { sharkUnits };
   }
 
   applyBuy(units: bigint): void {
@@ -52,10 +55,18 @@ export class Market {
   }
 
   pushPrice(atMs: number): ChartPoint {
-    const point = { atMs: ms(atMs), priceHbar: hbar(this.priceTinybars) };
+    const price = this.priceTinybars;
+    const point = { atMs: ms(atMs), priceHbar: hbar(price) };
     this.history.push(point);
+    this.points.push({ atMs, price });
     if (this.history.length > CHART_POINTS) this.history.splice(0, this.history.length - CHART_POINTS);
+    if (this.points.length > CHART_POINTS) this.points.splice(0, this.points.length - CHART_POINTS);
     return point;
+  }
+
+  /** Spot prices since a time (oldest first). */
+  pricesSince(sinceMs: number): PricePoint[] {
+    return this.points.filter((p) => p.atMs >= sinceMs);
   }
 
   info(chain: ChainGateway | null): MarketInfo {

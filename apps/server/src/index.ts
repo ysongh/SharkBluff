@@ -61,12 +61,11 @@ for (let attempt = 1; ; attempt += 1) {
   }
 }
 
-const { app, recovery } = parts;
+const { app } = parts;
 app.log.info(`database: ${describeDb(config.db)}`);
 if (!config.hedera.ok) app.log.warn(`Hedera not configured: ${config.hedera.reason}. Join and trades answer 503.`);
-if (!config.adminToken) app.log.warn('ADMIN_TOKEN not set: admin routes (round start/end) are disabled.');
-recovery.start();
-void recovery.runOnce();
+if (!config.adminToken) app.log.warn('ADMIN_TOKEN not set: admin routes (rounds, bots) are disabled.');
+parts.startLoops();
 
 const shutdown = async () => {
   await parts.close();

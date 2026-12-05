@@ -151,6 +151,19 @@ const GameEnv = z.object({
   MIN_HOLD: diamAmount.default('10'),
   FORFEIT_MODE: z.enum(['all', 'proportional']).default('all'),
   CASHOUT_BUFFER: z.coerce.number().int().min(0).default(60),
+  SNAPSHOT_COUNT: z.coerce.number().int().min(0).max(20).default(3),
+  SNAPSHOT_BONUS_SECONDS: z.coerce.number().min(0).optional(),
+  CRASH_DROP_PCT: z.coerce.number().gt(0).lt(100).default(8),
+  CRASH_LOOKBACK_SECONDS: z.coerce.number().int().min(1).default(60),
+  CRASH_COOLDOWN_SECONDS: z.coerce.number().int().min(0).default(90),
+  SURVIVOR_WINDOW_SECONDS: z.coerce.number().int().min(1).default(60),
+  SURVIVOR_BONUS_SECONDS: z.coerce.number().min(0).optional(),
+  SHARK_START_TOKENS: diamAmount.default('20000'),
+  SHARK_START_HBAR: hbarAmount.default('200'),
+  SHARK_TICK_SECONDS: z.coerce.number().int().min(2).default(20),
+  SHARK_MODE: z.enum(['scripted', 'llm']).default('scripted'),
+  BOT_COUNT: z.coerce.number().int().min(0).max(50).default(8),
+  BOT_TICK_SECONDS: z.coerce.number().int().min(2).default(15),
 });
 
 export interface GameConfig {
@@ -165,7 +178,22 @@ export interface GameConfig {
   minHoldUnits: bigint;
   forfeitMode: ForfeitMode;
   cashoutBufferSeconds: number;
+  snapshotCount: number;
+  /** null: 5% of the round (PRP §13: 0.05 × ROUND_SECONDS). */
+  snapshotBonusSeconds: number | null;
+  crash: { dropPct: number; lookbackSeconds: number; cooldownSeconds: number; windowSeconds: number };
+  survivorBonusSeconds: number | null;
+  sharkStartUnits: bigint;
+  sharkStartTinybars: bigint;
+  sharkTickSeconds: number;
+  sharkMode: 'scripted' | 'llm';
+  botCount: number;
+  botTickSeconds: number;
 }
+
+/** A bonus in ms for a round: the configured seconds, or 5% of the round (PRP §13). */
+export const bonusMs = (configured: number | null, roundSeconds: number): number =>
+  configured == null ? roundSeconds * 50 : Math.round(configured * 1000);
 
 export function parseGameConfig(env: Env): GameConfig {
   const parsed = GameEnv.safeParse(cleanEnv(env));
@@ -189,13 +217,38 @@ export function parseGameConfig(env: Env): GameConfig {
     minHoldUnits: diamToUnits(e.MIN_HOLD),
     forfeitMode: e.FORFEIT_MODE,
     cashoutBufferSeconds: e.CASHOUT_BUFFER,
+    snapshotCount: e.SNAPSHOT_COUNT,
+    snapshotBonusSeconds: e.SNAPSHOT_BONUS_SECONDS ?? null,
+    crash: {
+      dropPct: e.CRASH_DROP_PCT,
+      lookbackSeconds: e.CRASH_LOOKBACK_SECONDS,
+      cooldownSeconds: e.CRASH_COOLDOWN_SECONDS,
+      windowSeconds: e.SURVIVOR_WINDOW_SECONDS,
+    },
+    survivorBonusSeconds: e.SURVIVOR_BONUS_SECONDS ?? null,
+    sharkStartUnits: diamToUnits(e.SHARK_START_TOKENS),
+    sharkStartTinybars: hbarToTinybars(e.SHARK_START_HBAR),
+    sharkTickSeconds: e.SHARK_TICK_SECONDS,
+    sharkMode: e.SHARK_MODE,
+    botCount: e.BOT_COUNT,
+    botTickSeconds: e.BOT_TICK_SECONDS,
   };
 }
 
 // ------------------------------------------------------------------ hedera
 
 const ACCOUNT_ID = /^0\.0\.\d+$/;
-const HEDERA_VARS = ['OPERATOR_ID', 'OPERATOR_KEY', 'HOUSE_ID', 'HOUSE_KEY', 'POT_ID', 'TOKEN_ID'] as const;
+const HEDERA_VARS = [
+  'OPERATOR_ID',
+  'OPERATOR_KEY',
+  'HOUSE_ID',
+  'HOUSE_KEY',
+  'POT_ID',
+  'SHARK_ID',
+  'SHARK_KEY',
+  'TOKEN_ID',
+  'HCS_TOPIC_ID',
+] as const;
 
 const HederaEnv = z.object({
   HEDERA_NETWORK: z.literal('testnet', { error: 'must be testnet (testnet only)' }).default('testnet'),
@@ -205,7 +258,10 @@ const HederaEnv = z.object({
   HOUSE_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   HOUSE_KEY: z.string(),
   POT_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  SHARK_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  SHARK_KEY: z.string(),
   TOKEN_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
+  HCS_TOPIC_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   MIRROR_URL: z.url().default(TESTNET_MIRROR_URL),
 });
 
@@ -217,7 +273,10 @@ export interface HederaConfig {
   /** Treasury and market maker; pays network fees for player trades (PRP §5). */
   house: Signer;
   potId: string;
+  /** The agent: pays for its own trades and HCS messages (PRP §5). */
+  shark: Signer;
   tokenId: string;
+  topicId: string;
 }
 
 export type HederaSetting = { ok: true; config: HederaConfig } | { ok: false; reason: string };
@@ -250,7 +309,9 @@ export function parseHederaConfig(env: Env): HederaSetting {
       operator: signer('OPERATOR_KEY', e.OPERATOR_ID, e.OPERATOR_KEY, e.OPERATOR_KEY_TYPE),
       house: signer('HOUSE_KEY', e.HOUSE_ID, e.HOUSE_KEY),
       potId: e.POT_ID,
+      shark: signer('SHARK_KEY', e.SHARK_ID, e.SHARK_KEY),
       tokenId: e.TOKEN_ID,
+      topicId: e.HCS_TOPIC_ID,
     },
   };
 }

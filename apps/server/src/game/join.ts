@@ -1,6 +1,7 @@
 /**
  * Wallet-free onboarding (PRP §3.1, §5): a handle becomes a custodial Hedera
- * testnet account funded with START_HBAR. Order of operations:
+ * testnet account funded with START_HBAR. Bots (PRP §4.10) are provisioned
+ * the same way, without a session. Order of operations:
  *   1. one DB transaction stores the player, the sealed key and the
  *      account_create operation with its transaction ID (write-ahead);
  *   2. the AccountCreate is submitted with exactly that transaction ID;
@@ -19,6 +20,7 @@ import {
   playerById,
   playerBySessionHash,
   setSessionHash,
+  type PlayerKind,
   type PlayerRow,
 } from '../db/repos/players.ts';
 import { insertPosition } from '../db/repos/positions.ts';
@@ -69,9 +71,7 @@ export class JoinService {
     if (!parsed.success) throw new HttpError(400, 'bad_request', 'Send a JSON body with a handle.');
     const check = checkHandle(parsed.data.handle);
     if (!check.ok) throw new HttpError(400, 'invalid_handle', check.reason);
-    if (!this.d.chain || !this.d.keybox) {
-      throw new HttpError(503, 'chain_unavailable', `Joining is unavailable: Hedera is not configured on this server.`);
-    }
+    this.#requireChain();
 
     // A repeated click or a retry of the same attempt shares one account creation.
     const requestId = parsed.data.requestId ?? null;
@@ -85,10 +85,13 @@ export class JoinService {
     return attempt;
   }
 
-  async #create(handle: string, requestId: string | null, ip: string, started: number): Promise<JoinOutcome> {
-    const chain = this.d.chain!;
-    const keybox = this.d.keybox!;
+  /** A custodial bot player (no session, no rate limit), labeled 'bot' everywhere. */
+  async createBot(handle: string): Promise<PlayerRow> {
+    this.#requireChain();
+    return this.#provision({ handle, kind: 'bot', sessionHash: null, requestId: null });
+  }
 
+  async #create(handle: string, requestId: string | null, ip: string, started: number): Promise<JoinOutcome> {
     // The same attempt seen before (e.g. a retry after a timeout): reissue the session.
     if (requestId) {
       const prior = await playerByJoinRequest(this.d.pool, requestId);
@@ -110,25 +113,42 @@ export class JoinService {
       throw new HttpError(429, 'rate_limited', 'The game is getting a lot of new players. Please try again in a few minutes.');
     }
 
+    const session = newSessionToken();
+    let player: PlayerRow;
+    try {
+      player = await this.#provision({ handle, kind: 'human', sessionHash: session.hash, requestId });
+    } catch (err) {
+      if (err instanceof HttpError && (err.code === 'handle_taken' || err.code === 'duplicate_request')) {
+        this.#perIp.refund(ip);
+        this.#global.refund('all');
+      }
+      throw err;
+    }
+    return this.#respond(player, started, session.token);
+  }
+
+  /** Write-ahead, submit, record. Returns the player: ready, or still creating if the outcome is unknown. */
+  async #provision(p: { handle: string; kind: PlayerKind; sessionHash: string | null; requestId: string | null }): Promise<PlayerRow> {
+    const chain = this.d.chain!;
+    const keybox = this.d.keybox!;
     const key = chain.newKey();
     const sealed = keybox.seal(key.privateKeyDer, playerKeyAad(key.publicKeyRaw));
-    const session = newSessionToken();
     const txId = chain.newTxId('operator');
     const startTinybars = this.d.game.startTinybars;
-    const ensName = this.d.ensParentName ? `${handle}.${this.d.ensParentName}` : null;
+    const ensName = this.d.ensParentName ? `${p.handle}.${this.d.ensParentName}` : null;
 
     let player: PlayerRow;
     let opId: bigint;
     try {
       ({ player, opId } = await withTx(this.d.pool, async (client) => {
         const created = await insertPlayer(client, {
-          handle,
-          kind: 'human',
+          handle: p.handle,
+          kind: p.kind,
           publicKey: key.publicKeyRaw,
           encKey: sealed,
           ensName,
-          sessionHash: session.hash,
-          joinRequestId: requestId,
+          sessionHash: p.sessionHash,
+          joinRequestId: p.requestId,
           startTinybars,
         });
         const id = await insertOp(client, {
@@ -142,11 +162,9 @@ export class JoinService {
         return { player: created, opId: id };
       }));
     } catch (err) {
-      this.#perIp.refund(ip);
-      this.#global.refund('all');
       const constraint = uniqueViolation(err);
       if (constraint === 'players_handle_live_key') {
-        throw new HttpError(409, 'handle_taken', `'${handle}' is taken. Pick another handle.`);
+        throw new HttpError(409, 'handle_taken', `'${p.handle}' is taken. Pick another handle.`);
       }
       if (constraint === 'players_join_request_id_key') {
         throw new HttpError(409, 'duplicate_request', 'This join is already being processed. Reload the page.');
@@ -160,26 +178,23 @@ export class JoinService {
         txId,
         privateKeyDer: key.privateKeyDer,
         initialTinybars: startTinybars,
-        memo: `sharkbluff player ${handle}`,
+        memo: `sharkbluff ${p.kind === 'bot' ? 'bot' : 'player'} ${p.handle}`,
       });
     } catch (err) {
       // Submitted or not, we cannot tell: Recovery resolves it from the receipt or the mirror.
       await finishOp(this.d.pool, opId, { status: 'unknown', error: errorText(err), nowMs: this.d.now() });
       this.d.log.warn({ txId, err: errorText(err) }, 'join: account creation outcome unknown');
-      return this.#respond(player, started, session.token);
+      return player;
     }
 
     if (!result.ok || !result.accountId) {
-      await withTx(this.d.pool, async (client) => {
-        await finishOp(client, opId, { status: 'failed', error: result.status, nowMs: this.d.now() });
-        await markPlayerFailed(client, player.id);
-      });
+      await this.fail(player.id, opId, result.status);
       throw new HttpError(502, 'hedera_rejected', `Hedera rejected the account creation (${result.status}). Please try again.`);
     }
 
     await this.finalize(player.id, opId, txId, result.accountId, result.latencyMs);
-    this.d.log.info({ txId, accountId: result.accountId, hederaMs: result.latencyMs }, 'join: account created');
-    return this.#respond((await playerById(this.d.pool, player.id))!, started, session.token);
+    this.d.log.info({ txId, accountId: result.accountId, hederaMs: result.latencyMs, kind: p.kind }, 'join: account created');
+    return (await playerById(this.d.pool, player.id))!;
   }
 
   /** Records a successful AccountCreate once (also called by Recovery). */
@@ -216,6 +231,12 @@ export class JoinService {
       await finishOp(client, opId, { status: 'failed', error: reason, nowMs: this.d.now() });
       await markPlayerFailed(client, playerId);
     });
+  }
+
+  #requireChain(): void {
+    if (!this.d.chain || !this.d.keybox) {
+      throw new HttpError(503, 'chain_unavailable', 'Joining is unavailable: Hedera is not configured on this server.');
+    }
   }
 
   async #respond(player: PlayerRow, started: number, sessionToken: string | null): Promise<JoinOutcome> {

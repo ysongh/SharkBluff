@@ -14,7 +14,8 @@ import { startTestDb, type TestDb } from './support/db.ts';
 
 const ENCRYPTION_KEY = randomBytes(32).toString('hex');
 const ADMIN = 'admin-token-for-tests-0123456789';
-const GAME = parseGameConfig({});
+// Phase 1 behavior in isolation: no Shark funding at round start (Phase 2 tests cover it).
+const GAME = parseGameConfig({ SHARK_START_TOKENS: '0', SHARK_START_HBAR: '0' });
 const T0 = 1_800_000_000_000;
 
 let now = T0;

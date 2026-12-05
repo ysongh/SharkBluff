@@ -25,7 +25,8 @@ export async function insertPlayer(
     publicKey: string;
     encKey: string;
     ensName: string | null;
-    sessionHash: string;
+    /** null for bots: they never have a browser session. */
+    sessionHash: string | null;
     joinRequestId: string | null;
     startTinybars: bigint;
   },
@@ -70,6 +71,11 @@ export async function sealedKeyOf(db: Db, id: bigint): Promise<{ enc_key: string
     [id],
   );
   return rows[0] ?? null;
+}
+
+export async function botPlayers(db: Db): Promise<PlayerRow[]> {
+  const { rows } = await db.query<PlayerRow>(`select ${COLUMNS} from sharkbluff.players where kind = 'bot' order by id`);
+  return rows;
 }
 
 export async function readyPlayers(db: Db): Promise<PlayerRow[]> {

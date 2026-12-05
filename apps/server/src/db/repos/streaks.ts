@@ -49,3 +49,11 @@ export async function streaksOfRound(db: Db, roundId: bigint): Promise<Map<bigin
   const { rows } = await db.query<StreakRow>(`select ${COLUMNS} from sharkbluff.streaks where round_id = $1`, [roundId]);
   return new Map(rows.map((row) => [row.player_id, toState(row)]));
 }
+
+/** PRP §4.7: one more crash survived this round. */
+export async function incrementCrashesSurvived(db: Db, playerId: bigint, roundId: bigint): Promise<void> {
+  await db.query(
+    'update sharkbluff.streaks set crashes_survived = crashes_survived + 1 where player_id = $1 and round_id = $2',
+    [playerId, roundId],
+  );
+}

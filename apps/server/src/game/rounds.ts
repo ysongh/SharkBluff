@@ -7,34 +7,60 @@ import { saveStreak } from '../db/repos/streaks.ts';
 import { uniqueViolation, withTx } from '../db/tx.ts';
 import { HttpError, ms, toMs } from '../lib/util.ts';
 import type { GameBus } from './bus.ts';
+import { errorText, type Logger } from './deps.ts';
+
+type RoundHook = (round: RoundRow) => Promise<void>;
 
 /**
- * Phase 1 rounds: start (admin) and end at end_ms, which stops accrual.
- * Payouts, fee waiver and the cash-out window arrive in Phase 3.
+ * Rounds: an admin starts one; it ends at end_ms (checked by the game clock),
+ * which stops accrual. Services hook into start (snapshot commit, Shark
+ * funding) and end (snapshot reveal, Shark result). Payouts, the fee waiver
+ * and the cash-out window arrive in Phase 3.
  */
 export class Rounds {
   /** The open round (live), cached. */
   current: RoundRow | null = null;
   /** The newest round of any status, for showing final points after an end. */
   latest: RoundRow | null = null;
-  #timer: NodeJS.Timeout | null = null;
+  readonly #onStart: RoundHook[] = [];
+  readonly #onEnd: RoundHook[] = [];
+  #ending: Promise<RoundRow> | null = null;
 
   constructor(
     private readonly pool: Pool,
     private readonly game: GameConfig,
     private readonly bus: GameBus,
     private readonly now: () => number,
+    private readonly log: Logger,
   ) {}
+
+  onStart(hook: RoundHook): void {
+    this.#onStart.push(hook);
+  }
+
+  onEnd(hook: RoundHook): void {
+    this.#onEnd.push(hook);
+  }
 
   async load(): Promise<void> {
     this.current = await openRound(this.pool);
     this.latest = await latestRound(this.pool);
-    this.#schedule();
+  }
+
+  /** Re-reads the cached rows (after a service updated snapshot columns). */
+  async refresh(): Promise<void> {
+    await this.load();
   }
 
   /** The round whose points are shown: the open one, else the last one. */
   get display(): RoundRow | null {
     return this.current ?? this.latest;
+  }
+
+  /** The open round, if it is still before its end. */
+  live(nowMs: number): RoundRow | null {
+    const round = this.current;
+    return round && round.status === 'live' && nowMs < toMs(round.end_ms)! ? round : null;
   }
 
   roundSeconds(round: RoundRow): number {
@@ -65,6 +91,7 @@ export class Rounds {
       taxDen: Number(this.game.tax.den),
       forfeitMode: this.game.forfeitMode,
       minHoldUnits: this.game.minHoldUnits.toString(),
+      snapshotCount: this.game.snapshotCount,
     };
     let round: RoundRow;
     try {
@@ -87,36 +114,48 @@ export class Rounds {
     }
     this.current = round;
     this.latest = round;
-    this.#schedule();
-    this.bus.publish({ round: true, leaderboard: true });
-    return round;
+    await this.#run(this.#onStart, round, 'start');
+    await this.refresh();
+    this.bus.publish({ round: true, leaderboard: true, events: true, shark: true });
+    return this.current ?? round;
   }
 
-  /** Ends the open round. Accrual already stops at end_ms; this records it. */
+  /** Ends the open round. Accrual already stops at end_ms; this records it and runs the end hooks once. */
   async end(): Promise<RoundRow> {
+    if (this.#ending) return this.#ending;
     const round = this.current;
     if (!round) throw new HttpError(409, 'no_round', 'No round is running.');
-    await setRoundStatus(this.pool, round.id, 'ended');
-    const ended: RoundRow = { ...round, status: 'ended' };
-    this.current = null;
-    this.latest = ended;
-    this.#schedule();
-    this.bus.publish({ round: true, leaderboard: true });
-    return ended;
+    this.#ending = (async () => {
+      await setRoundStatus(this.pool, round.id, 'ended');
+      this.current = null;
+      this.latest = { ...round, status: 'ended' };
+      await this.#run(this.#onEnd, this.latest, 'end');
+      await this.refresh();
+      this.bus.publish({ round: true, leaderboard: true, events: true, shark: true });
+      return this.latest ?? round;
+    })();
+    try {
+      return await this.#ending;
+    } finally {
+      this.#ending = null;
+    }
   }
 
-  close(): void {
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = null;
+  /** Game-clock tick: ends the round once its time is up. */
+  async tick(nowMs: number): Promise<void> {
+    const round = this.current;
+    if (round && nowMs >= toMs(round.end_ms)!) await this.end();
   }
 
-  #schedule(): void {
-    this.close();
-    if (!this.current) return;
-    const delay = Math.max(0, toMs(this.current.end_ms)! - this.now());
-    this.#timer = setTimeout(() => {
-      this.end().catch(() => undefined);
-    }, Math.min(delay, 2_147_483_000));
-    this.#timer.unref();
+  close(): void {}
+
+  async #run(hooks: RoundHook[], round: RoundRow, label: string): Promise<void> {
+    for (const hook of hooks) {
+      try {
+        await hook(round);
+      } catch (err) {
+        this.log.error({ roundId: round.id.toString(), err: errorText(err) }, `round ${label} hook failed`);
+      }
+    }
   }
 }
