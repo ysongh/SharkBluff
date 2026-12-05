@@ -99,6 +99,8 @@ export interface ReceiptLookup {
   status: string;
   /** Set for a successful account creation. */
   accountId: string | null;
+  /** Set for a successful HCS message. */
+  topicSequenceNumber?: string | null;
 }
 
 /**
@@ -114,7 +116,11 @@ export async function lookupReceipt(client: Client, txId: string): Promise<Recei
       .execute(client);
     const status = receipt.status.toString();
     if (status === Status.ReceiptNotFound.toString() || status === Status.Unknown.toString()) return null;
-    return { status, accountId: receipt.accountId?.toString() ?? null };
+    return {
+      status,
+      accountId: receipt.accountId?.toString() ?? null,
+      topicSequenceNumber: receipt.topicSequenceNumber?.toString() ?? null,
+    };
   } catch (err) {
     if (
       (err instanceof PrecheckStatusError || err instanceof ReceiptStatusError) &&

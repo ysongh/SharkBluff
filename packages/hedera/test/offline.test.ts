@@ -219,3 +219,16 @@ test('a preset transaction ID survives freezing a trade transfer', () => {
   const parsed = Transaction.fromBytes(tx.toBytes());
   assert.equal(parsed.transactionId?.toString(), txId.toString());
 });
+
+test('HCS messages: one chunk to the deployment topic; oversize messages are refused', async () => {
+  const { buildTopicMessage, HCS_MAX_MESSAGE_BYTES } = await import('../src/index.ts');
+  const message = JSON.stringify({ type: 'round_start', roundId: '1', snapshotCommit: 'ab'.repeat(32) });
+  const tx = buildTopicMessage('0.0.4242', message)
+    .setTransactionId(TransactionId.generate(AccountId.fromString('0.0.1001')))
+    .setNodeAccountIds([AccountId.fromString('0.0.3')])
+    .freeze();
+  const parsed = Transaction.fromBytes(tx.toBytes()) as InstanceType<typeof import('@hiero-ledger/sdk').TopicMessageSubmitTransaction>;
+  assert.equal(parsed.topicId?.toString(), '0.0.4242');
+  assert.equal(new TextDecoder().decode(parsed.message!), message);
+  assert.throws(() => buildTopicMessage('0.0.4242', 'x'.repeat(HCS_MAX_MESSAGE_BYTES + 1)), RangeError);
+});
