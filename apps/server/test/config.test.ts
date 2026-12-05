@@ -77,3 +77,16 @@ test('an unreadable or non-PEM CA file is refused', () => {
     /not a PEM certificate/,
   );
 });
+
+test('DATABASE_CA_CERT may hold the PEM itself (hosts without secret files), with or without escaped newlines', () => {
+  const reads: string[] = [];
+  const noFiles = (path: string) => {
+    reads.push(path);
+    throw new Error('no file system');
+  };
+  const direct = parseDbConfig({ DATABASE_URL: SESSION_POOLER, DATABASE_CA_CERT: PEM }, noFiles);
+  assert.deepEqual(direct.ssl, { rejectUnauthorized: true, ca: PEM });
+  const escaped = parseDbConfig({ DATABASE_URL: SESSION_POOLER, DATABASE_CA_CERT: PEM.replace(/\n/g, '\\n') }, noFiles);
+  assert.deepEqual(escaped.ssl, { rejectUnauthorized: true, ca: PEM });
+  assert.deepEqual(reads, [], 'no file was read');
+});

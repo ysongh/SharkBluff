@@ -1,0 +1,15 @@
+# Keep secrets, local data and build output out of the server image.
+.git
+**/node_modules
+**/dist
+.env*
+!.env.example
+certs
+data
+*.db
+*.db-*
+docs
+apps/web
+scripts
+supabase/.temp
+supabase/.branches

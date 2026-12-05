@@ -114,7 +114,10 @@ export function parseDbConfig(
       );
     }
     let ca: string | undefined;
-    if (cfg.DATABASE_CA_CERT) {
+    if (cfg.DATABASE_CA_CERT?.includes('-----BEGIN CERTIFICATE-----')) {
+      // Hosts without a file system for secrets (Railway, Render, Fly) take the PEM itself; some store "\n" escapes.
+      ca = cfg.DATABASE_CA_CERT.replace(/\\n/g, '\n');
+    } else if (cfg.DATABASE_CA_CERT) {
       try {
         ca = readFile(cfg.DATABASE_CA_CERT);
       } catch {
@@ -331,6 +334,42 @@ export function parseHederaConfig(env: Env): HederaSetting {
   };
 }
 
+// --------------------------------------------------------------------- llm
+
+const LlmEnv = z.object({
+  LLM_PROVIDER: z.enum(['anthropic', 'openai']).default('anthropic'),
+  LLM_MODEL: z.string().min(1).optional(),
+  ANTHROPIC_API_KEY: z.string().min(1).optional(),
+  OPENAI_API_KEY: z.string().min(1).optional(),
+  LLM_TIMEOUT_SECONDS: z.coerce.number().int().min(3).max(120).default(15),
+});
+
+/** PRP §6 LLM mode. Keys stay in this object (server memory) and are never logged or served. */
+export interface LlmConfig {
+  provider: 'anthropic' | 'openai';
+  model: string;
+  /** null: the provider SDK resolves credentials itself (environment or a stored profile). */
+  apiKey: string | null;
+  timeoutMs: number;
+}
+
+/** Only parsed when SHARK_MODE=llm. Anthropic defaults to claude-opus-5-5; OpenAI needs LLM_MODEL. */
+export function parseLlmConfig(env: Env): LlmConfig {
+  const parsed = LlmEnv.safeParse(cleanEnv(env));
+  if (!parsed.success) throw new ConfigError(`llm config: ${describeIssues(parsed.error)}`);
+  const e = parsed.data;
+  if (e.LLM_PROVIDER === 'openai') {
+    if (!e.LLM_MODEL) throw new ConfigError('llm config: LLM_MODEL is required when LLM_PROVIDER=openai');
+    if (!e.OPENAI_API_KEY) throw new ConfigError('llm config: OPENAI_API_KEY is required when LLM_PROVIDER=openai');
+  }
+  return {
+    provider: e.LLM_PROVIDER,
+    model: e.LLM_MODEL ?? 'claude-opus-5-5',
+    apiKey: (e.LLM_PROVIDER === 'anthropic' ? e.ANTHROPIC_API_KEY : e.OPENAI_API_KEY) ?? null,
+    timeoutMs: e.LLM_TIMEOUT_SECONDS * 1000,
+  };
+}
+
 // ------------------------------------------------------------------ server
 
 const ServerEnv = z.object({
@@ -345,7 +384,16 @@ const ServerEnv = z.object({
   JOIN_LIMIT_GLOBAL: z.coerce.number().int().min(1).default(60),
   JOIN_LIMIT_WINDOW_SECONDS: z.coerce.number().int().min(1).default(600),
   ENS_PARENT_NAME: z.string().optional(),
+  SEPOLIA_RPC_URL: z.url().optional(),
+  ENS_OWNER_PRIVATE_KEY: z.string().regex(/^0x[0-9a-fA-F]{64}$/, 'must be 0x-prefixed 32-byte hex').optional(),
 });
+
+/** PRP §7: ENS writes on Sepolia need the parent name, an RPC URL and the parent owner's key (server-only). */
+export interface EnsWriteConfig {
+  parent: string;
+  rpcUrl: string;
+  ownerKey: `0x${string}`;
+}
 
 export interface ServerConfig {
   nodeEnv: 'development' | 'test' | 'production';
@@ -361,6 +409,10 @@ export interface ServerConfig {
   trustProxy: boolean;
   joinLimits: { perIp: number; global: number; windowMs: number };
   ensParentName: string | null;
+  /** Set when SHARK_MODE=llm. */
+  llm: LlmConfig | null;
+  /** Set when all ENS write settings are present; names are still shown (as pending) without it. */
+  ensWrites: EnsWriteConfig | null;
 }
 
 export function parseServerConfig(env: Env): ServerConfig {
@@ -383,12 +435,13 @@ export function parseServerConfig(env: Env): ServerConfig {
       throw new ConfigError('ENS_PARENT_NAME is not a valid ENS name');
     }
   }
+  const game = parseGameConfig(env);
   return {
     nodeEnv: e.NODE_ENV,
     host: e.HOST,
     port: e.PORT,
     db: parseDbConfig(env),
-    game: parseGameConfig(env),
+    game,
     hedera,
     encryptionKey: e.ENCRYPTION_KEY ?? null,
     adminToken: e.ADMIN_TOKEN ?? null,
@@ -400,5 +453,10 @@ export function parseServerConfig(env: Env): ServerConfig {
       windowMs: e.JOIN_LIMIT_WINDOW_SECONDS * 1000,
     },
     ensParentName,
+    llm: game.sharkMode === 'llm' ? parseLlmConfig(env) : null,
+    ensWrites:
+      ensParentName && e.SEPOLIA_RPC_URL && e.ENS_OWNER_PRIVATE_KEY
+        ? { parent: ensParentName, rpcUrl: e.SEPOLIA_RPC_URL, ownerKey: e.ENS_OWNER_PRIVATE_KEY as `0x${string}` }
+        : null,
   };
 }

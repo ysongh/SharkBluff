@@ -85,6 +85,8 @@ export class Settlement {
   readonly #noted = new Set<string>();
   /** Rounds whose round_end is on HCS (saves a query per clock tick during the window). */
   readonly #posted = new Set<bigint>();
+  /** Runs once a round's results are on HCS (ENS stat updates, PRP §7). */
+  readonly #onResults: Array<(roundId: bigint) => Promise<void>> = [];
 
   constructor(
     private readonly d: GameDeps,
@@ -93,6 +95,10 @@ export class Settlement {
   ) {
     // Registered last: crash close, the Shark's result and early unfreezes run first.
     d.rounds.onEnd(() => this.run(this.d.now()));
+  }
+
+  onResults(hook: (roundId: bigint) => Promise<void>): void {
+    this.#onResults.push(hook);
   }
 
   /** At boot: the token's fee state follows the open round's columns. */
@@ -352,7 +358,12 @@ export class Settlement {
       },
       { payer: 'house', roundId: round.id },
     );
-    if (sent.ok) this.#posted.add(round.id);
+    if (sent.ok) {
+      this.#posted.add(round.id);
+      for (const hook of this.#onResults) {
+        await hook(round.id).catch((err) => this.d.log.warn({ err: errorText(err) }, 'settlement: results hook failed'));
+      }
+    }
     return sent.ok;
   }
 

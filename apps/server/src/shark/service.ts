@@ -7,6 +7,8 @@
 import { randomBytes } from 'node:crypto';
 import {
   MAX_OFFERS_PER_PLAYER,
+  SHARK_LABEL,
+  subname,
   clampBuyTinybars,
   clampDumpUnits,
   diamToUnits,
@@ -40,6 +42,8 @@ import { withTx } from '../db/tx.ts';
 import { errorText, type GameDeps } from '../game/deps.ts';
 import type { TradeService } from '../game/trading.ts';
 import { diam, hbar, ms } from '../lib/util.ts';
+import type { SharkBrain } from './brain.ts';
+import { summaryJson, type RunningPlan } from './llm/prompt.ts';
 import { checkRumor } from './rumorFilter.ts';
 import { initialScript, scriptedDecision, type ScriptState } from './scripted.ts';
 import { buildSummary, type SharkSummary } from './summary.ts';
@@ -102,8 +106,8 @@ const describe = (call: ToolCall): string => {
 export class SharkService {
   #script: ScriptState = initialScript();
   #planId: bigint | null = null;
-  /** The running plan's contents, for loyal-holder tips (PRP §4.8). */
-  #plan: { plan: SharkPlan; revealAtMs: number } | null = null;
+  /** The running plan's contents, for loyal-holder tips (PRP §4.8) and the LLM's summary. */
+  #plan: RunningPlan | null = null;
   readonly tips = new TipBook();
   #feed: SharkFeedEntry[] = [];
   #lastActions: string[] = [];
@@ -115,6 +119,8 @@ export class SharkService {
     private readonly d: GameDeps,
     private readonly hcs: HcsLog,
     private readonly trades: TradeService,
+    /** LLM mode when set (PRP §6); scripted mode otherwise. */
+    private readonly brain: SharkBrain | null = null,
   ) {
     d.rounds.onStart((round) => this.onRoundStart(round));
     d.rounds.onEnd((round) => this.onRoundEnd(round));
@@ -151,11 +157,12 @@ export class SharkService {
     return {
       accountId: chain.sharkId,
       accountUrl: hashscan.account('testnet', chain.sharkId),
-      mode: 'scripted',
+      mode: this.brain ? 'llm' : 'scripted',
       hbar: hbar(inv.tinybars),
       diam: diam(inv.units),
       pnlHbar: hbar(pnl),
       baselineHbar: inv.baseline == null ? null : hbar(inv.baseline),
+      ensName: this.d.ensParentName ? subname(SHARK_LABEL, this.d.ensParentName) : null,
       feed: this.#feed,
     };
   }
@@ -302,11 +309,34 @@ export class SharkService {
           ? null
           : sharkPnl({ tinybars: inv.tinybars, units: inv.units, price: this.d.market.priceTinybars, baseline: inv.baseline });
       const summary = await buildSummary(this.d, round, nowMs, this.#lastActions, pnl);
-      const decision = scriptedDecision(summary, this.#script, this.rng);
-      const { call } = parseToolCall(decision.call);
-      this.#script = decision.next;
-      await this.#execute(call, round, summary, nowMs);
-      if (this.#script.phase === 'idle') {
+      let call: ToolCall;
+      let at = nowMs;
+      if (this.brain) {
+        // LLM mode: a plan runs until its horizon; the model picks one tool from the summary.
+        if (this.#plan && nowMs >= this.#plan.revealAtMs) {
+          this.#planId = null;
+          this.#plan = null;
+        }
+        const decision = await this.brain.decide(summaryJson(summary, this.#plan));
+        const parsed = decision.call == null ? null : parseToolCall(decision.call);
+        if (!parsed) call = { tool: 'wait', reason: `no decision: ${decision.reason}` };
+        else if (!parsed.valid) call = parsed.call;
+        // The model's own words reach HCS only through filtered fields (rumor text, plan note): its
+        // reasons for waiting could leak its secret plan, so they stay in the server log.
+        else if (parsed.call.tool === 'wait') {
+          this.d.log.info({ reason: parsed.call.reason?.slice(0, 200) }, 'shark (llm): waits');
+          call = { tool: 'wait', reason: 'the Shark waits' };
+        } else call = parsed.call;
+        // The model took a while: act on the current time, and only while the round is still live.
+        at = this.d.now();
+        if (!this.d.rounds.live(at)) return null;
+      } else {
+        const decision = scriptedDecision(summary, this.#script, this.rng);
+        call = parseToolCall(decision.call).call;
+        this.#script = decision.next;
+      }
+      await this.#execute(call, round, summary, at);
+      if (!this.brain && this.#script.phase === 'idle') {
         this.#planId = null;
         this.#plan = null;
       }
@@ -339,12 +369,14 @@ export class SharkService {
     switch (call.tool) {
       case 'plan': {
         const id = await nextPlanId(this.d.pool);
+        // A plan's note is revealed publicly later: model-written notes pass the rumor filter first.
+        const note = this.brain && !checkRumor(call.note, { handles: summary.handles }).ok ? '' : call.note;
         const plan: SharkPlan = {
           planId: id.toString(),
           roundId,
           intent: call.intent,
           horizonSeconds: call.horizonSeconds,
-          note: call.note,
+          note,
           createdMs: now,
           salt: randomBytes(32).toString('hex'),
         };
@@ -391,6 +423,14 @@ export class SharkService {
       case 'rumor': {
         const check = checkRumor(call.text, { handles: summary.handles });
         if (!check.ok) return this.#wait(`rumor dropped by the filter (${check.reason})`, round.id);
+        if (this.brain) {
+          // PRP §6: the pattern filter plus an LLM self-check; a failed or unclear check drops the rumor.
+          const verdict = await this.brain.checkRumor(call.text);
+          if (!verdict.fiction) {
+            this.d.log.info({ reason: verdict.reason.slice(0, 200) }, 'shark: rumor dropped by the self-check');
+            return this.#wait('rumor dropped by the self-check', round.id);
+          }
+        }
         await this.#log('rumor', { roundId, planId, text: check.text }, round.id);
         return;
       }

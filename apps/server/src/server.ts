@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { createApp } from './app.ts';
 import { BotRunner } from './bots/runner.ts';
+import { EnsService, type EnsWriter } from './chain/ensJobs.ts';
 import type { ChainGateway } from './chain/gateway.ts';
 import { HcsLog } from './chain/hcsLog.ts';
 import type { GameConfig } from './config.ts';
@@ -34,6 +35,7 @@ import { registerStateRoutes } from './routes/state.ts';
 import { registerTradeRoutes } from './routes/trade.ts';
 import { registerVerifyRoutes } from './routes/verify.ts';
 import { KeyBox } from './security/crypto.ts';
+import type { SharkBrain } from './shark/brain.ts';
 import { SharkInventory } from './shark/inventory.ts';
 import { SharkService } from './shark/service.ts';
 
@@ -49,6 +51,10 @@ export interface ServerOptions {
   trustProxy: boolean;
   joinLimits: { perIp: number; global: number; windowMs: number };
   ensParentName: string | null;
+  /** SHARK_MODE=llm: the Shark's LLM provider (shark/llm). Scripted when null. */
+  brain?: SharkBrain | null;
+  /** PRP §7: writes ENS records on Sepolia. Names are shown as pending without it. */
+  ensWriter?: EnsWriter | null;
   now?: () => number;
   logLevel?: string;
 }
@@ -63,6 +69,7 @@ export interface ServerParts {
   snapshots: Snapshots;
   crashes: Crashes;
   shark: SharkService;
+  ens: EnsService;
   locks: LockService;
   settlement: Settlement;
   reconciler: Reconciler;
@@ -115,13 +122,16 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
   const snapshots = new Snapshots(deps, hcs);
   const crashes = new Crashes(deps, hcs);
   await crashes.load();
-  const shark = new SharkService(deps, hcs, trades);
+  const shark = new SharkService(deps, hcs, trades, o.brain ?? null);
   await shark.load();
   const locks = new LockService(deps, trades, hcs);
   const settlement = new Settlement(deps, trades, hcs);
   settlement.load();
   const reconciler = new Reconciler(deps, trades);
-  state.sources = { snapshots, crashes, shark };
+  const ens = new EnsService(deps, o.ensWriter ?? null, o.publicBaseUrl);
+  join.onReady((player) => ens.onPlayerReady(player));
+  settlement.onResults((roundId) => ens.onRoundResults(roundId));
+  state.sources = { snapshots, crashes, shark, ens };
   const bots = new BotRunner(deps, trades, join, locks);
   const recovery = new Recovery(deps, join, trades, hcs, shark, locks, settlement);
   const clock = new GameClock(
@@ -133,7 +143,8 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
     ],
     app.log,
   );
-  if (o.game.sharkMode === 'llm') app.log.warn('SHARK_MODE=llm arrives in Phase 4; the Shark runs in scripted mode');
+  if (o.game.sharkMode === 'llm' && !o.brain) app.log.warn('SHARK_MODE=llm without an LLM provider: the Shark runs in scripted mode');
+  if (o.brain) app.log.info(`the Shark decides with ${o.brain.provider} (${o.brain.model})`);
 
   const services: RouteServices = {
     pool: o.pool,
@@ -177,6 +188,7 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
     snapshots,
     crashes,
     shark,
+    ens,
     locks,
     settlement,
     reconciler,
@@ -190,6 +202,9 @@ export async function assembleServer(o: ServerOptions): Promise<ServerParts> {
       every(o.game.botTickSeconds * 1000, () => bots.tick());
       // PRP §5: every 10 s, compare player balances with the mirror node.
       every(10_000, () => reconciler.runOnce(now()));
+      // PRP §7: ENS record writes on Sepolia, one transaction at a time.
+      void ens.backfill().catch((err) => app.log.warn({ err: errorText(err) }, 'ens: backfill failed'));
+      every(5_000, () => ens.tick(now()));
       recovery.start();
       void recovery.runOnce();
     },

@@ -36,6 +36,7 @@ import { allPositions, positionOf, type PositionRow } from '../db/repos/position
 import { streaksOfRound } from '../db/repos/streaks.ts';
 import { diam, hbar, ms, toMs } from '../lib/util.ts';
 import { liveScore, lockOf } from './accrual.ts';
+import type { EnsService } from '../chain/ensJobs.ts';
 import type { SharkService } from '../shark/service.ts';
 import type { Change } from './bus.ts';
 import type { Crashes } from './crashes.ts';
@@ -88,7 +89,7 @@ export class StateService {
   readonly #perChange = new WeakMap<Change, Promise<Snapshot>>();
 
   /** Set once the event services exist (they are built after this one). */
-  sources: { snapshots?: Snapshots; crashes?: Crashes; shark?: SharkService } = {};
+  sources: { snapshots?: Snapshots; crashes?: Crashes; shark?: SharkService; ens?: EnsService } = {};
 
   constructor(private readonly d: GameDeps) {}
 
@@ -169,7 +170,11 @@ export class StateService {
   async playerInfoOf(p: PlayerRow): Promise<PlayerInfo> {
     const joinTx = p.status === 'ready' ? await joinTxOf(this.d.pool, p.id) : null;
     const pendingTx = joinTx ?? (await latestOpOf(this.d.pool, p.id, 'account_create'))?.tx_id ?? null;
-    return playerInfo(p, pendingTx);
+    const info = playerInfo(p, pendingTx);
+    // Without ENS writes on this server a name stays 'pending' (GameState.ens.writes says why).
+    const ens = this.sources.ens;
+    if (ens?.enabled && p.ens_name) info.ens = { name: p.ens_name, status: (await ens.stateOf(p.ens_name)).status };
+    return info;
   }
 
   async snapshot(): Promise<Snapshot> {
@@ -248,6 +253,7 @@ export class StateService {
       offers: await this.#offers(playerId, now),
       tip: this.sources.shark?.tips.of(playerId, now) ?? null,
       payout: await this.#payout(playerId),
+      ensTxUrl: this.sources.ens?.enabled && player.ens_name ? (await this.sources.ens.stateOf(player.ens_name)).txUrl : null,
     };
   }
 
@@ -264,6 +270,7 @@ export class StateService {
       me: viewerId == null ? null : await this.me(viewerId),
       shark: this.sources.shark?.info() ?? null,
       events: this.events(),
+      ens: { parent: this.d.ensParentName, writes: this.sources.ens?.enabled ?? false },
       rules: this.#rules(),
     };
   }

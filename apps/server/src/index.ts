@@ -7,6 +7,8 @@ import { MIGRATIONS_DIR, migrationStatus, readMigrations } from './db/index.ts';
 import { createPool } from './db/pool.ts';
 import { errorText } from './game/deps.ts';
 import { assembleServer } from './server.ts';
+import { createBrain } from './shark/llm/index.ts';
+import { SepoliaEnsWriter } from './chain/ensJobs.ts';
 
 const envFile = path.resolve(import.meta.dirname, '../../../.env.local');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -50,6 +52,8 @@ for (let attempt = 1; ; attempt += 1) {
       trustProxy: config.trustProxy,
       joinLimits: config.joinLimits,
       ensParentName: config.ensParentName,
+      brain: config.llm ? createBrain(config.llm) : null,
+      ensWriter: config.ensWrites ? new SepoliaEnsWriter(config.ensWrites) : null,
     });
     break;
   } catch (err) {
@@ -65,6 +69,12 @@ const { app } = parts;
 app.log.info(`database: ${describeDb(config.db)}`);
 if (!config.hedera.ok) app.log.warn(`Hedera not configured: ${config.hedera.reason}. Join and trades answer 503.`);
 if (!config.adminToken) app.log.warn('ADMIN_TOKEN not set: admin routes (rounds, bots) are disabled.');
+if (config.llm?.provider === 'anthropic' && !config.llm.apiKey && !process.env.ANTHROPIC_AUTH_TOKEN) {
+  app.log.warn('SHARK_MODE=llm without ANTHROPIC_API_KEY: unless the SDK finds a stored profile, every decision fails and the Shark waits.');
+}
+if (config.ensParentName && !config.ensWrites) {
+  app.log.warn('ENS_PARENT_NAME is set but SEPOLIA_RPC_URL or ENS_OWNER_PRIVATE_KEY is missing: ENS names stay pending.');
+}
 parts.startLoops();
 
 const shutdown = async () => {

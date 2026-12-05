@@ -46,6 +46,8 @@ export interface JoinOutcome {
 
 export class JoinService {
   readonly #inflight = new Map<string, Promise<JoinOutcome>>();
+  /** Runs once a player's account is confirmed (ENS profile records are queued here, PRP §7). */
+  readonly #onReady: Array<(player: PlayerRow) => Promise<void>> = [];
   readonly #perIp: RateLimiter;
   readonly #global: RateLimiter;
 
@@ -222,7 +224,16 @@ export class JoinService {
       });
       return true;
     });
-    if (applied) this.d.bus.publish({ leaderboard: true, players: [playerId] });
+    if (!applied) return;
+    this.d.bus.publish({ leaderboard: true, players: [playerId] });
+    const player = await playerById(this.d.pool, playerId);
+    for (const hook of this.#onReady) {
+      if (player) await hook(player).catch((err) => this.d.log.warn({ err: errorText(err) }, 'join: ready hook failed'));
+    }
+  }
+
+  onReady(hook: (player: PlayerRow) => Promise<void>): void {
+    this.#onReady.push(hook);
   }
 
   /** Marks an account creation that definitively failed (also called by Recovery). */
