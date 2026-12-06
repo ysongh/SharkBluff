@@ -1,28 +1,201 @@
 # Shark Bluff
 
-The shark bluffs. Hold, and the sellers pay you.
+**The shark bluffs. Hold, and the sellers pay you.**
 
-A hold-to-earn web game against an AI "Shark", on Hedera testnet with ENS names on Sepolia.
-Built during ETHGlobal Agentic Markets. **Status: Phase 4 (ENS names and records, LLM Shark mode,
-deployment files), not yet run on testnet, Sepolia or a deployed stack.** The spec is [PRP-shark-bluff.md](PRP-shark-bluff.md); process rules are
-in [AGENTS.md](AGENTS.md).
+Shark Bluff is a hold-to-earn web game against an AI "Shark". It runs on Hedera testnet, and players have ENS names on Sepolia.
+Built during ETHGlobal Agentic Markets.
 
-## How a round plays
+> **Status: Phase 5, feature freeze.** The game is built and unit-tested. It has **not yet run on
+> Hedera testnet, on Sepolia, or on a deployed stack**, so every transaction ID below is still
+> pending. Real results go to [docs/evidence.md](docs/evidence.md) first, then into this README.
 
-- Buy DIAM on the bonding curve; holding earns points every second, and the multiplier grows with
-  your streak. Any sell (or accepting a Shark offer) pays a 20% exit tax to the pot and forfeits
-  your unpaid points.
-- **Lock** S / M / L (5% / 15% / 30% of the round) for 1.5x / 2x / 3x: HOUSE freezes your DIAM on
-  Hedera, and a scheduled transaction unfreezes it at the lock end. Both links are shown.
-- The **Shark** bluffs: dumps, in-game rumors and offers. It commits each plan's hash to HCS before
-  acting. Holders on a 2x+ streak get a private **tip** with the plan's real intent.
-- **Round end**: the pot is split pro rata by final points, sent by POT, and posted to HCS with a
-  hash. Then the exit tax is switched off for a tax-free **cash-out window**, then back on.
+| | |
+|---|---|
+| Live demo | _pending deployment_ |
+| Demo video | _pending_ ([script](docs/demo-script.md)) |
+| HCS topic (every game event) | _pending `pnpm run setup`_ |
+| The Shark's ENS name | `shark.<parent>`, where `<parent>` is `ENS_PARENT_NAME` (_pending `pnpm ens:setup`_) |
+| Spec and process rules | [PRP-shark-bluff.md](PRP-shark-bluff.md), [AGENTS.md](AGENTS.md) |
+| Submission checklist | [docs/submission-checklist.md](docs/submission-checklist.md) |
+
+## How to play
+
+1. Open the site, type a handle and press **Join**. The server creates and funds a Hedera
+   testnet account for you. You need no wallet, and no real money is involved.
+2. **Buy DIAM, then hold it.** Your points grow every second, and the longer your streak, the
+   faster they grow.
+3. **Don't let the Shark scare you out.** It dumps DIAM, posts rumors and offers to buy your DIAM
+   above market. Selling pays a 20% exit tax into the pot and wipes your unpaid points.
+4. **Lock** (S / M / L) to multiply your points. Your DIAM is frozen on Hedera, so you can't
+   panic-sell even if you want to.
+5. At round end the pot is split by points. Open **Verify this round** to check every
+   commitment yourself.
+
+### The rules in brief
+
+- **Market:** buy DIAM on the bonding curve. Holding earns points every second, and the
+  multiplier grows with your streak (1x, then 1.5x, 2x and 3x at 10%, 30% and 60% of the round).
+- **Selling:** any sell, or accepting a Shark offer, pays a 20% exit tax to the pot and forfeits
+  your unpaid points. The sell dialog shows the exact cost first.
+- **Locks:** S / M / L (5% / 15% / 30% of the round) multiply your points by 1.5x / 2x / 3x.
+  HOUSE freezes your DIAM on Hedera, and a scheduled transaction unfreezes it when the lock ends.
+  Both links are shown.
+- **The Shark** bluffs with dumps, in-game rumors and offers. It commits each plan's hash to HCS
+  before acting.
+- **Tips:** holders on a 2x+ streak get a private tip with the plan's real intent ("shakeout" or
+  "real exit"). The plan behind the tip was committed before the Shark acted, so the tip can be
+  checked later.
+- **Snapshots and crashes:** 3 hidden snapshot times give holders bonus points; their times are
+  committed at round start. After a crash (a fast price drop), holders who didn't sell during the
+  next 60 s get a survivor bonus.
+- **Round end:**
+  - the pot is split pro rata by final points and sent by POT;
+  - the split is posted to HCS with a hash;
+  - then the exit tax is switched off for a tax-free **cash-out window**, and switched back on
+    after it.
 - **Verify** (`/verify/<round>`): the browser re-reads the round's HCS messages from the public
-  mirror node and recomputes the snapshot commit, every Shark plan and the payout split.
-- **ENS** (Sepolia): every player gets `<handle>.<parent>` and the Shark gets `shark.<parent>`,
-  with reputation records updated at each round end. The UI reads them live (`/shark` for the
-  Shark's profile, badges for players).
+  mirror node and recomputes:
+  - the snapshot commitment;
+  - every Shark plan;
+  - the payout split.
+- **ENS** (Sepolia):
+  - every player gets `<handle>.<parent>`, and the Shark gets `shark.<parent>`;
+  - reputation records are updated at each round end;
+  - the UI reads them live: `/shark` for the Shark's profile, badges for players.
+
+## Architecture
+
+```
+ Browser: React + Vite + Tailwind (Netlify)
+   /             join with a handle (no wallet)
+   /play         trade, lock, offers, Shark feed, tips  <--- SSE from the server: full state, then diffs
+   /verify/:id   re-hashes the round's HCS messages     ---> Hedera mirror node (public REST)
+   /shark        the Shark's ENS profile                ---> Sepolia, viem getEnsText (live reads)
+        |
+        | /api  (Netlify proxy: the session cookie stays first-party)
+        v
+ Fastify server (Docker on Railway / Render / Fly; one instance)
+   routes/   join, buy, sell (with a dry run), lock, offers, state + SSE, verify, admin
+   game/     market, points, snapshots, crashes, locks, settlement, reconcile (every 10 s)
+   shark/    scripted brain (default) or LLM brain  ---> Claude or OpenAI (LLM mode only)
+   bots/     paper, diamond, swing, herd
+   chain/    Hedera gateway (write-ahead chain_ops), HCS log, ENS job queue
+        |                          |                                   |
+        | pg over verified TLS     | @hiero-ledger/sdk                 | viem: one resolver multicall per name
+        v                          v                                   v
+ Supabase Postgres          Hedera testnet                       Sepolia ENS (ENSv2)
+ schema sharkbluff          DIAM token (HTS, 20% fee to POT)     shark.<parent>
+ (not on the Data API)      freeze + scheduled unfreeze          <handle>.<parent>
+                            atomic HBAR + DIAM transfers         text records
+                            HCS topic; mirror node reads
+
+ packages/core    pure game rules (curve, points, forfeit, locks, snapshots, payouts); no I/O
+ packages/hedera  transaction builders, mirror-node readers  (imports nothing internal)
+ packages/ens     name and record helpers for Sepolia        (imports nothing internal)
+```
+
+- **The server is the only signer:** for HOUSE, POT, SHARK, the bots and every custodial player.
+  Player keys are encrypted at rest with AES-256-GCM, and `ENCRYPTION_KEY` lives only in the
+  server's environment.
+- **Write-ahead on-chain operations:** every operation is stored, with its transaction ID, before
+  it is submitted. After a restart, an uncertain outcome is resolved from receipts or the mirror
+  node. Every on-chain action lands in the `ledger` table with its transaction ID.
+- **Source of truth:** the server's own receipts. The mirror node is only for reconciliation and
+  for the Verify page, and the UI never waits on it.
+- **The browser imports only types** from `packages/core`. The Verify page's hash checks
+  (`apps/web/src/lib/verify.ts`) are written separately from the server's code, and a test pins
+  them to core's implementation.
+
+## Hedera feature map
+
+Every row is implemented and tested without a network: transaction builders offline, server flows
+against a fake gateway. The testnet column fills in when the commands below run: each one prints
+its transaction IDs with Hashscan links. The results are recorded in
+[docs/evidence.md](docs/evidence.md) first.
+
+| Feature | What it does in the game | Code | Testnet example |
+|---|---|---|---|
+| HTS custom fee | The 20% exit tax: a fractional fee (1/5, collected by POT) on DIAM that players send | `packages/hedera/src/token.ts` (`exitTaxFees`, `buildDiamTokenCreate`), `scripts/setup.ts` | _pending:_ token from `pnpm run setup`; a taxed transfer from `pnpm spike:s1` |
+| Freeze | A lock freezes the player's DIAM (`TokenFreezeTransaction`, HOUSE holds the freeze key) | `packages/hedera/src/freeze.ts` (`buildFreeze`), `apps/server/src/game/locks.ts` | _pending:_ `pnpm spike:s2`, `pnpm e2e` |
+| Scheduled unfreeze | A long-term scheduled `TokenUnfreezeTransaction` (`waitForExpiry`) that executes at the lock's end | `packages/hedera/src/freeze.ts` (`buildScheduledUnfreeze`), `apps/server/src/game/locks.ts` | _pending:_ schedule ID from `pnpm spike:s2`, `pnpm e2e` |
+| Fee-schedule update | Clears the fee for the tax-free cash-out window, then restores it (`TokenFeeScheduleUpdateTransaction`) | `packages/hedera/src/token.ts` (`buildFeeScheduleUpdate`), `apps/server/src/game/settlement.ts` | _pending:_ `pnpm spike:s4`, `pnpm e2e` |
+| Atomic swaps | Every buy, sell and accepted Shark offer is one `TransferTransaction` with the HBAR and DIAM legs, signed by both parties | `packages/hedera/src/transfers.ts` (`buildTransfer`), `apps/server/src/game/trading.ts` | _pending:_ `pnpm spike:s3`, `pnpm check:core-loop` |
+| HCS commit/reveal | Snapshot times and Shark plans are hashed (SHA-256 of canonical JSON) and committed to HCS before they matter, then revealed; the payout split is posted with its hash | `packages/hedera/src/hcs.ts`, `apps/server/src/chain/hcsLog.ts`, `apps/server/src/game/snapshots.ts`, `apps/server/src/shark/service.ts`, `packages/core/src/snapshots.ts`, `packages/core/src/payout.ts`; checked in `apps/web/src/lib/verify.ts` | _pending:_ topic from `pnpm run setup`; messages from `pnpm e2e` |
+| Mirror-node reconciliation | Every 10 s, each player's DIAM balance is checked against the mirror node; a transfer the server didn't make is recorded as `external`, and an outflow forfeits points | `apps/server/src/game/reconcile.ts`, `packages/hedera/src/mirror.ts` | Read-only, no transaction of its own |
+| Payouts | POT pays the pot pro rata in batched transfers, and the split's hash goes to HCS | `apps/server/src/game/settlement.ts`, `packages/core/src/payout.ts`, `packages/hedera/src/transfers.ts` (`fanOut`) | _pending:_ `pnpm e2e`; batch limit from `pnpm spike:s6` |
+| Custodial accounts | Join creates and funds a testnet account (`maxAutomaticTokenAssociations = 1`), so judges need no wallet | `packages/hedera/src/accounts.ts`, `apps/server/src/game/join.ts`, `apps/server/src/security/crypto.ts` | _pending:_ `pnpm check:core-loop` (also prints the join latency) |
+
+The topic carries these message types: `round_start`, `snapshot_hit`, `snapshot_reveal`,
+`crash_start`, `crash_end`, `shark_plan_commit`, `shark_action`, `rumor`, `shark_plan_reveal`,
+`lock`, `unlock`, `round_payouts` and `round_end` (`apps/server/src/chain/hcsLog.ts`).
+
+## The Shark (the agent)
+
+- **Its own account and fees:** the Shark has its own Hedera account (`SHARK_ID`, created by
+  `pnpm run setup`). It pays for its own trades and its own HCS messages.
+- **Every tick** (`SHARK_TICK_SECONDS`, 20 s) it reads a compact summary of the market and picks
+  one tool: `plan`, `dump`, `buy`, `rumor`, `offer` or `wait`.
+- **Validation:** every choice is checked against a zod schema and clamped (at most 10% of its
+  DIAM or HBAR per tick, at most 3 offers per player per round). An invalid choice becomes `wait`.
+- **Plans are committed first:** a `dump` or `offer` sequence needs a plan whose hash is already on
+  HCS. The plan is revealed after its horizon, which is what makes the loyal-holder tips
+  checkable.
+- **How it profits:** it dumps to scare holders, they panic-sell, and it buys back cheaper. Its PnL
+  is marked to market (`HBAR + DIAM × price − baseline`). PnL is shown live and posted in
+  `round_end`, and each round's PnL is added to the total in its ENS record. Whether it really
+  profits will show in the testnet rounds.
+- **Rumors** are in-game fiction only. A pattern filter (`apps/server/src/shark/rumorFilter.ts`)
+  checks each one, and in LLM mode an LLM self-check does too. A rumor that fails is dropped.
+- **Two modes:**
+  - **scripted** (default, `apps/server/src/shark/scripted.ts`): plan a shakeout, dump 5–8%, post
+    a rumor, make offers to the top-streak players, then buy back after the horizon. Near the end
+    of a round it plans a real exit instead.
+  - **LLM** (`SHARK_MODE=llm`, `apps/server/src/shark/llm/`): Claude Opus 5.5 by default
+    (`LLM_PROVIDER=anthropic`) or an OpenAI model, through tool calling. It gets the same tools,
+    the same schema and the same limits.
+
+## ENS (Sepolia)
+
+- **Names:**
+  - `shark.<parent>` for the Shark, written by `pnpm ens:setup`;
+  - `<handle>.<parent>` for every player and bot, queued at join. A join never waits for ENS.
+  - `<parent>` is `ENS_PARENT_NAME`. The UI takes every name from the server's state and
+    hard-codes none.
+- **Records:**
+
+| Key | Who | Value |
+|---|---|---|
+| `description`, `url` | everyone | who this is; the game's URL |
+| `com.sharkbluff.role` | everyone | `agent`, `player` or `bot` |
+| `com.sharkbluff.hedera` | everyone | the Hedera account ID it plays with |
+| `com.sharkbluff.best_streak_seconds`, `com.sharkbluff.crashes_survived`, `com.sharkbluff.rounds_played`, `com.sharkbluff.top3_finishes` | players and bots | stats, updated at each round end |
+| `com.sharkbluff.pnl_hbar_total`, `com.sharkbluff.rounds_beat_crowd`, `com.sharkbluff.rounds_lost` | the Shark | stats, updated at each round end |
+| `agent-context`, `agent-endpoint[web]` | the Shark | ENSIP-26 agent records (a draft standard): what the agent is, its Hedera account and HCS topic, and where to watch it |
+
+- **Writes** (`apps/server/src/chain/ensJobs.ts`, `packages/ens/src/records.ts`):
+  - one resolver `multicall` of `setText` per name;
+  - queued in `ens_jobs`, with one transaction in flight at a time;
+  - write-ahead: the worker simulates the call, signs it locally, stores the hash and the signed
+    bytes, broadcasts them, then reads the receipt.
+- **Subname model:** Sepolia runs ENSv2 (spike S5). Records live on the parent's resolver, keyed by
+  the DNS-encoded name, and resolve by wildcard through the Universal Resolver.
+- **Live reads** (`apps/web/src/lib/ens.ts`, `apps/web/src/lib/ensClient.ts`):
+  - the browser reads every record with viem's `getEnsText` through Sepolia's Universal Resolver,
+    and again every minute;
+  - `/shark` shows all of the Shark's records, and players see badges built from their own
+    records;
+  - the viem reader loads only when a page needs it.
+
+## Prize mapping
+
+The prize names come from PRP §2. Check the exact wording on the event's prize page before
+submitting.
+
+| Prize | What it asks for | Where it is in Shark Bluff |
+|---|---|---|
+| **Hedera: "Most Profitable Agent"** | An agent with its own Hedera account that earns on-chain and logs its decisions | The Shark: its own account, its own fees, a live marked-to-market PnL, and every decision on HCS (`shark_plan_commit`, `shark_action`, `rumor`, `shark_plan_reveal`), with plans committed before it acts. It is built on HTS fees, freeze, schedules, fee-schedule updates, atomic transfers and HCS ([feature map](#hedera-feature-map)). |
+| **ENS: "AI agents with ENSv2"** | AI agents with ENS names and live records; no hard-coded values | `shark.<parent>` with its role, Hedera account, PnL records and ENSIP-26 agent records; `<handle>.<parent>` for every player, with badges. ENSv2 on Sepolia, every value read live with viem ([ENS](#ens-sepolia)). |
+| **Finalist judging** | A judge plays within about 10 s, with no wallet | A custodial testnet account is created and funded at join. The join latency is not measured yet: `pnpm check:core-loop` and `pnpm spike:s6` report it. |
 
 ## Setup
 
@@ -123,6 +296,7 @@ database. The server needs no persistent volume.
 | `pnpm dev` | Web (Vite) + server (Fastify) in watch mode |
 | `pnpm test` | All unit and database tests (database tests use an in-memory local PostgreSQL, never Supabase) |
 | `pnpm typecheck` | TypeScript in every package and in `scripts/` |
+| `pnpm build` | Production build of the web app |
 | `pnpm run setup` | Creates the testnet accounts, token and topic; writes `.env.local` |
 | `pnpm spike:s1` … `pnpm spike:s6` | Phase 0 spikes |
 | `pnpm db:migrate` / `pnpm db:check` | Apply migrations / check the database |
@@ -133,41 +307,86 @@ database. The server needs no persistent volume.
 
 ## Known limitations
 
-- Phase 0 spikes have not yet run on testnet (credentials pending); VERIFY results and any
-  fallbacks will be recorded here.
-- Custodial testnet accounts: the server holds player keys (encrypted). Testnet only, no real funds.
-- Phase 1 (core loop) was built before the Phase 0 spikes ran, on the owner's instruction. The sell
-  path assumes VERIFY S1 (a player-sent transfer is taxed 20% to POT): every sell checks the
+- **Nothing has run on a live network yet:**
+  - the testnet setup, spikes S1–S4 and S6, `pnpm check:core-loop` and `pnpm e2e` are waiting
+    on credentials;
+  - only S5's read path has run (two Sepolia reads, recorded in
+    [docs/evidence.md](docs/evidence.md));
+  - so no VERIFY item is proven yet, and no fallback has been taken. This section will record
+    any fallback.
+- **Custodial testnet accounts:** the server holds player keys (encrypted). Testnet only, no real
+  funds.
+- **The sell path assumes VERIFY S1** (a transfer a player sends is taxed 20% to POT). Phase 1
+  was built before the Phase 0 spikes ran, on the owner's instruction. Every sell checks the
   record and logs `taxMismatch` in the ledger if the network assessed something else.
-- Trades run one at a time (one server instance), so each is priced on the latest supply. Expect
-  a few seconds per trade while Hedera reaches consensus.
-- Rounds start by admin.
-- ENS writes (Phase 4) follow S5: Sepolia runs ENSv2, and `<label>.<parent>` records are written to
-  the parent's resolver (keyed by DNS-encoded name) and resolve by wildcard through the Universal
-  Resolver. This is unproven on Sepolia: if the parent owner lacks `ROLE_SET_TEXT` on that resolver,
-  every write fails its simulation (no gas spent) and the names stay pending until the owner picks
-  another ENSv2 subname model. The ENSIP-26 agent keys are a draft standard.
-- The LLM Shark has only been tested against fake providers. Every model output is validated by
-  the same schema and limits as the scripted Shark, invalid output becomes a wait, rumors also pass
-  an LLM self-check, and the model's own reasons for waiting stay off HCS so its plan stays secret.
-- Netlify's proxy may cut the SSE stream now and then; the page reconnects by itself and gets the
-  full state again.
-- The Shark runs in scripted mode (Phase 2); `SHARK_MODE=llm` arrives in Phase 4. At round start it is
+- **Trades run one at a time** (one server instance), so each is priced on the latest supply.
+  Expect a few seconds per trade while Hedera reaches consensus.
+- **Rounds start by admin.**
+- **ENS writes follow S5's ENSv2 model** (records on the parent's resolver, resolved by wildcard
+  through the Universal Resolver). This is unproven on Sepolia:
+  - if the parent owner lacks `ROLE_SET_TEXT` on that resolver, every write fails its simulation
+    (no gas spent);
+  - the names then stay pending until the owner picks another ENSv2 subname model;
+  - the ENSIP-26 agent keys are a draft standard.
+- **The LLM Shark has only been tested against fake providers.** Every model output goes through
+  the same schema and limits as the scripted Shark, and invalid output becomes a wait. Rumors
+  also pass an LLM self-check. The model's own reasons for waiting stay off HCS, so its plan stays
+  secret.
+- **Netlify's proxy may cut the SSE stream now and then.** The page reconnects by itself and gets
+  the full state again.
+- **The scripted Shark is the default;** `SHARK_MODE=llm` is optional. At round start the Shark is
   topped up to `SHARK_START_TOKENS` / `SHARK_START_HBAR`, not given a fresh grant every round.
-- With the PRP defaults, the Shark alone can move the price at most about 7.8% inside the 60 s crash
-  window (10% of its DIAM per 20 s tick, 20% tax), just under `CRASH_DROP_PCT=8`: a crash also needs
-  other sellers. For demo rounds, `CRASH_DROP_PCT=6` or `SHARK_TICK_SECONDS=10` makes one likely.
-- Locks (Phase 3) assume VERIFY S2: TokenUnfreeze can be a long-term scheduled transaction on
-  testnet. If a schedule cannot be created, or has not run 15 s after the lock end, the server
-  unfreezes the account itself and posts `unlock` to HCS with that transaction ID (the PRP's
-  fallback, always on). An admin ending a round early unfreezes open locks at once.
-- Payouts go out in batches of `PAYOUT_BATCH_SIZE` (9) recipients per POT transfer until VERIFY S6
-  measures the real transfer-list limit. POT pays their fees from its own HBAR (`SETUP_POT_HBAR`).
-- Clearing the exit tax affects every DIAM transfer, so during the cash-out window only sells are
-  open, the Shark and bots sit out, and no new round can start until the tax is restored. A server
-  restart during the window restores the tax on its next tick once the window has passed.
-- Bots share the pot like players; set `PAYOUT_TO_BOTS=false` to pay people only.
-- Loyal-holder tips live in server memory: a restart drops open tips (the plans stay committed on
-  HCS and are still revealed).
-- The mirror reconciliation (every 10 s) checks player accounts. HOUSE, POT and SHARK balances come
-  from the server's own receipts.
+- **A crash needs more than the Shark's own selling with the PRP defaults.** The Shark alone can
+  move the price at most about 7.8% inside the 60 s crash window (10% of its DIAM per 20 s tick,
+  20% tax), just under `CRASH_DROP_PCT=8`. For demo rounds, `CRASH_DROP_PCT=6` or
+  `SHARK_TICK_SECONDS=10` makes a crash likely.
+- **Locks assume VERIFY S2** (TokenUnfreeze can be a long-term scheduled transaction on testnet).
+  - If a schedule can't be created, or hasn't run 15 s after the lock end, the server unfreezes
+    the account itself and posts `unlock` to HCS with that transaction ID. This is the PRP's
+    fallback, and it is always on.
+  - An admin ending a round early unfreezes open locks at once.
+- **Payouts go out in batches** of `PAYOUT_BATCH_SIZE` (9) recipients per POT transfer until
+  VERIFY S6 measures the real transfer-list limit. POT pays the fees from its own HBAR
+  (`SETUP_POT_HBAR`).
+- **The cash-out window affects every DIAM transfer,** because clearing the exit tax does. So
+  during the window:
+  - only sells are open, and the Shark and the bots sit out;
+  - no new round can start until the tax is restored.
+
+  A server restart during the window restores the tax on its next tick once the window has passed.
+- **Bots share the pot like players;** set `PAYOUT_TO_BOTS=false` to pay people only.
+- **Loyal-holder tips live in server memory:** a restart drops open tips. The plans stay committed
+  on HCS and are still revealed.
+- **The mirror reconciliation (every 10 s) checks player accounts only.** HOUSE, POT and SHARK
+  balances come from the server's own receipts.
+- **One server instance:** the trade queue, timers, tips, the Shark's state and the ENS worker live
+  in memory.
+
+## AI usage
+
+ETHGlobal asks each project to say where and how AI tools were used.
+
+- **Code, tests and docs:** written by Claude Code, Anthropic's coding agent, running the Claude
+  Opus 5.5 model. It worked one phase at a time from the spec, directed by the owner. This covers:
+  - everything in `apps/`, `packages/`, `scripts/` and `supabase/migrations/`;
+  - this README;
+  - everything in `docs/`: the phase reports, the evidence log, the demo script and the
+    submission checklist.
+
+  The owner set the phases and made the decisions recorded in the reports, and made every commit.
+- **Spec:** the owner provided `PRP-shark-bluff.md` and `AGENTS.md`. Before their first commit,
+  Claude Code edited both at the owner's request: it switched the database from SQLite to
+  Supabase Postgres and added the matching security and migration rules. _Owner: before
+  submitting, add how you wrote the spec, any code you wrote or changed yourself, and any other
+  AI tool you used._
+- **Inside the game:**
+  - the optional LLM Shark (`SHARK_MODE=llm`, `apps/server/src/shark/llm/`) asks Claude Opus 5.5,
+    or an OpenAI model, for the Shark's next move;
+  - the default scripted Shark (`apps/server/src/shark/scripted.ts`) and the bots
+    (`apps/server/src/bots/`) use no AI.
+- **Assets:** the repository has no images, audio or video. The UI uses text, emoji and Tailwind
+  styles.
+
+---
+
+Built during ETHGlobal Agentic Markets.

@@ -69,3 +69,9 @@ source) on this machine.
 No deployment. Netlify and Railway/Render/Fly need the owner's accounts; the Docker image was not
 built here (the Docker daemon was not running).
 
+
+## Phase 5 (2026-12-05)
+
+No entries. Phase 5 is documentation only (feature freeze): nothing was submitted to Hedera
+testnet or Sepolia. The README's Hedera feature map still marks every example as pending, and
+[submission-checklist.md](submission-checklist.md) lists the runs that will fill it.
