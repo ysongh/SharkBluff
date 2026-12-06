@@ -32,23 +32,30 @@ README and video feed the form.
 
 ## 2. Evidence runs
 
-Each step below is currently BLOCKED on credentials. Fill in `.env.local` on your machine (never
-in chat), then run the steps in this order. Each one prints PASS/FAIL and its transaction IDs.
-Record every ID in [evidence.md](evidence.md).
+Run the steps in this order. Each one prints PASS/FAIL and its transaction IDs. Record every ID in
+[evidence.md](evidence.md).
 
-- [ ] `pnpm run setup`: the accounts, the DIAM token and the HCS topic.
-- [ ] `pnpm db:migrate`, then `pnpm db:check`.
-- [ ] `pnpm spike:s1` … `pnpm spike:s6`. For each VERIFY item, record either its PASS or the
-  fallback taken. Record a fallback in the README's Known limitations section as well.
+- [x] `pnpm run setup`: the accounts (including the sell desk), the DIAM token and the HCS topic.
+  Done 2026-12-06.
+- [ ] `pnpm db:migrate`, then `pnpm db:check`. These need `DATABASE_URL` and the CA certificate.
+- [x] `pnpm spike:s1` … `s4` and `s6`, done 2026-12-06:
+  - S1, S3 and S4 pass with the sell desk;
+  - S2 uses the PRP's fallback (the server unfreezes at lock end);
+  - S6 passes.
+
+  The README's Known limitations section records both outcomes.
+- [ ] `pnpm spike:s5`: the ENS write path. It needs the Sepolia settings.
 - [ ] `pnpm ens:setup`: the Shark's records on Sepolia.
 - [ ] `pnpm check:core-loop`: a real join, buy and sell. It also prints the join latency, which is
   the README's "playing within about 10 s" claim.
-- [ ] `pnpm e2e`: a full fast round with bots, a lock and its schedule, payouts, the cash-out
+- [ ] `pnpm e2e`: a full fast round with bots, a lock and its unfreeze, payouts, the cash-out
   window and ENS writes.
 - [ ] `pnpm check:llm`: only if the demo or the deployment uses `SHARK_MODE=llm`.
-- [ ] **README feature map:** replace each _pending_ cell with one real ID and its Hashscan link,
-  taken from [evidence.md](evidence.md). PRP §3 requires this. Fill in the HCS topic and the
-  Shark's ENS name at the top as well.
+- [ ] **README feature map:**
+  - the spike rows, the token and the HCS topic are filled in;
+  - after `pnpm e2e`, replace the remaining _pending_ cells (HCS messages, round payouts, the
+    full join) with real IDs from [evidence.md](evidence.md). PRP §3 requires this;
+  - fill in the Shark's ENS name at the top.
 
 ## 3. Deploy
 
@@ -104,8 +111,8 @@ the spec commit; all the work is on `dev`.
 > selling with dumps, in-game rumors and offers above market. Every sell pays a 20% exit tax into
 > a pot that the holders split at round end.
 >
-> Lock your DIAM for bigger multipliers: Hedera freezes it, and a scheduled transaction unfreezes
-> it. Holders on a long streak get tips about the Shark's real plan. Each plan is committed to
+> Lock your DIAM for bigger multipliers: Hedera freezes it until the lock ends. Holders on a long
+> streak get tips about the Shark's real plan. Each plan is committed to
 > HCS before the Shark acts, and the Verify page re-checks every commitment in your browser. The
 > Shark and every player have ENS names on Sepolia, with live reputation records.
 
@@ -122,8 +129,10 @@ the spec commit; all the work is on `dev`.
 >
 > On Hedera (`@hiero-ledger/sdk`), the game uses:
 >
-> - an HTS token whose 20% fractional custom fee is the exit tax;
-> - TokenFreeze for locks, with a long-term scheduled TokenUnfreeze;
+> - an HTS token whose 20% fractional custom fee is the exit tax. Sells go to a separate desk
+>   account, because Hedera exempts the token's treasury from custom fees;
+> - TokenFreeze for locks. Testnet won't schedule a TokenUnfreeze, so the server unfreezes at
+>   the lock's end and logs it to HCS;
 > - fee-schedule updates for the tax-free cash-out window;
 > - atomic two-party transfers for every trade;
 > - an HCS topic for every game event, with commit/reveal;

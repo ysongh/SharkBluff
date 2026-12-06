@@ -249,10 +249,12 @@ export class TradeService {
             { accountId: houseId, amount: -quote.refundTinybars },
             { accountId: account, amount: quote.refundTinybars },
           ],
-          // The network takes the exit tax out of HOUSE's credit and pays it to POT.
+          // HOUSE pays the refund, but the DIAM goes to the sell desk: Hedera exempts the
+          // treasury (HOUSE) from custom fees (VERIFY S1), so only a credit to the desk
+          // pays the exit tax. The network takes it out of the desk's credit and pays POT.
           token: [
             { accountId: account, amount: -units },
-            { accountId: houseId, amount: units },
+            { accountId: this.d.chain!.deskId, amount: units },
           ],
           memo: 'sharkbluff sell',
           record: true,
@@ -390,9 +392,10 @@ export class TradeService {
             { accountId: chain.houseId, amount: -quote.refundTinybars },
             { accountId: chain.sharkId, amount: quote.refundTinybars },
           ],
+          // Taxed like any sell: the DIAM goes to the sell desk, not the (fee-exempt) treasury.
           token: [
             { accountId: chain.sharkId, amount: -units },
-            { accountId: chain.houseId, amount: units },
+            { accountId: chain.deskId, amount: units },
           ],
           memo: 'sharkbluff shark dump',
           record: true,

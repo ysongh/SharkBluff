@@ -1,5 +1,7 @@
-// PRP §5 / §11 Phase 0: create HOUSE, POT and SHARK, the DIAM token and the HCS
-// topic from OPERATOR, and write their IDs/keys to .env.local (gitignored, 0600).
+// PRP §5 / §11 Phase 0: create HOUSE, POT, SHARK and DESK, the DIAM token and the
+// HCS topic from OPERATOR, and write their IDs/keys to .env.local (gitignored, 0600).
+// DESK, the sell desk, receives sells: Hedera exempts the treasury (HOUSE) from
+// custom fees even as a receiver (VERIFY S1), so only a sell to DESK pays the tax.
 // - Idempotent: anything already in .env.local is kept, never recreated.
 // - Write-ahead: a new account's key is saved BEFORE the account is created, so a
 //   crash can never leave a funded account without its key (recovered via mirror).
@@ -25,7 +27,7 @@ import {
 import { updateEnvLocal } from './lib/env.ts';
 import { loadHederaEnv } from './lib/hedera-env.ts';
 
-type Role = 'HOUSE' | 'POT' | 'SHARK';
+type Role = 'HOUSE' | 'POT' | 'SHARK' | 'DESK';
 
 // Initial HBAR per system account (env-overridable). HOUSE pays fees for player
 // trades, locks and unlocks; POT pays payout fees; SHARK pays its own fees.
@@ -34,6 +36,8 @@ const ROLES: Record<Role, { hbarVar: string; defaultHbar: string; memo: string }
   HOUSE: { hbarVar: 'SETUP_HOUSE_HBAR', defaultHbar: '100', memo: 'sharkbluff HOUSE (treasury, market maker)' },
   POT: { hbarVar: 'SETUP_POT_HBAR', defaultHbar: '20', memo: 'sharkbluff POT (fee collector, payouts)' },
   SHARK: { hbarVar: 'SETUP_SHARK_HBAR', defaultHbar: '20', memo: 'sharkbluff SHARK (agent)' },
+  // DESK only receives DIAM (no fees to pay); its DIAM counts as the house's inventory.
+  DESK: { hbarVar: 'SETUP_DESK_HBAR', defaultHbar: '1', memo: 'sharkbluff DESK (sell desk: sells land here so the exit tax applies)' },
 };
 
 const loaded = loadHederaEnv({ systemAccounts: false });
@@ -100,6 +104,7 @@ try {
   const house = await ensureAccount('HOUSE');
   const pot = await ensureAccount('POT');
   const shark = await ensureAccount('SHARK');
+  await ensureAccount('DESK');
 
   if (process.env.TOKEN_ID) {
     const info = await tokenInfo(op, process.env.TOKEN_ID);

@@ -164,11 +164,13 @@ test('the Shark commits its plan to HCS before dumping; dumps are taxed and capp
 
   const held = chain.tokens.get(chain.sharkId)!;
   const pot = chain.tokens.get(chain.potId)!;
+  const desk = chain.tokens.get(chain.deskId)!;
   now += 20_000;
   assert.equal((await server.shark.tick(now))?.tool, 'dump');
   const sold = held - chain.tokens.get(chain.sharkId)!;
   assert.equal(sold, held / 10n, 'at most 10% of its tokens per tick');
   assert.equal(chain.tokens.get(chain.potId)! - pot, sold / 5n, 'taxed 20% to POT like anyone');
+  assert.equal(chain.tokens.get(chain.deskId)! - desk, sold - sold / 5n, 'the DIAM goes to the sell desk, net of tax');
   const dump = chain.messagesOf('shark_action').find((m) => m.json.tool === 'dump')!;
   assert.ok(chain.order.indexOf(planCommit!.txId) < chain.order.indexOf(String(dump.json.txId)), 'commit landed before the dump');
   const [ledger] = await q(`select fee_units, player_id from sharkbluff.ledger where kind = 'shark_dump'`);

@@ -262,6 +262,7 @@ const HEDERA_VARS = [
   'POT_KEY',
   'SHARK_ID',
   'SHARK_KEY',
+  'DESK_ID',
   'TOKEN_ID',
   'HCS_TOPIC_ID',
 ] as const;
@@ -277,6 +278,7 @@ const HederaEnv = z.object({
   POT_KEY: z.string(),
   SHARK_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   SHARK_KEY: z.string(),
+  DESK_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   TOKEN_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   HCS_TOPIC_ID: z.string().regex(ACCOUNT_ID, 'must look like 0.0.12345'),
   MIRROR_URL: z.url().default(TESTNET_MIRROR_URL),
@@ -293,6 +295,13 @@ export interface HederaConfig {
   pot: Signer;
   /** The agent: pays for its own trades and HCS messages (PRP §5). */
   shark: Signer;
+  /**
+   * The sell desk: sells and Shark dumps send their DIAM here, not to HOUSE.
+   * Hedera exempts the treasury from custom fees (VERIFY S1), so only a transfer
+   * to a non-exempt account pays the exit tax. Its DIAM counts as the house's
+   * inventory. The server never signs for it, so it needs no key.
+   */
+  deskId: string;
   tokenId: string;
   topicId: string;
 }
@@ -328,6 +337,7 @@ export function parseHederaConfig(env: Env): HederaSetting {
       house: signer('HOUSE_KEY', e.HOUSE_ID, e.HOUSE_KEY),
       pot: signer('POT_KEY', e.POT_ID, e.POT_KEY),
       shark: signer('SHARK_KEY', e.SHARK_ID, e.SHARK_KEY),
+      deskId: e.DESK_ID,
       tokenId: e.TOKEN_ID,
       topicId: e.HCS_TOPIC_ID,
     },

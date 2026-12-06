@@ -1,5 +1,6 @@
 // S3 (PRP §4.1): every buy and sell is ONE TransferTransaction carrying the HBAR
 // leg and the token leg, signed by both parties, with HOUSE paying the network fee.
+// A sell's DIAM goes to the sell desk (DESK), since the treasury is fee-exempt (S1).
 import { assessedFees, buildTransfer, hbarDelta, submit, tokenDelta } from '@shark-bluff/hedera';
 import { Spike } from './harness.ts';
 import { createSpikeToken, createTempPlayer, spikeContext } from './fixtures.ts';
@@ -9,6 +10,7 @@ await spike.run(async (s) => {
   const ctx = spikeContext(s);
   const HOUSE = ctx.house.accountId;
   const POT = ctx.pot.accountId;
+  const DESK = ctx.desk.accountId;
   const { num, den } = ctx.env.tax;
   const tokenId = await createSpikeToken(s, ctx, 'S3');
   const p = await createTempPlayer(s, ctx, 'player P', '5');
@@ -33,17 +35,17 @@ await spike.run(async (s) => {
     s.check('buy: P receives the tokens', tokenDelta(buy.record, tokenId, P) === bought);
   }
 
-  // Sell: P sends 10.00 DIAM, HOUSE pays 0.5 HBAR. The exit tax is assessed in the same transaction.
+  // Sell: P sends 10.00 DIAM to the desk, HOUSE pays 0.5 HBAR. The exit tax is assessed in the same transaction.
   const sold = 1_000n;
   const refund = 50_000_000n;
   const sellTx = () =>
     buildTransfer({
       hbar: [{ accountId: HOUSE, amount: -refund }, { accountId: P, amount: refund }],
-      token: { tokenId, moves: [{ accountId: P, amount: -sold }, { accountId: HOUSE, amount: sold }] },
+      token: { tokenId, moves: [{ accountId: P, amount: -sold }, { accountId: DESK, amount: sold }] },
       memo: 'sharkbluff S3 sell',
     });
   const sell = await submit(ctx.houseClient, sellTx(), { signers: [p.privateKey], record: true });
-  s.tx('sell: P 10.00 DIAM <-> HOUSE 0.5 HBAR', sell);
+  s.tx('sell: P 10.00 DIAM -> DESK, HOUSE 0.5 HBAR -> P', sell);
   s.check('sell settles both legs in one transaction', sell.ok, sell.status);
   if (sell.record) {
     const expectedTax = (sold * BigInt(num)) / BigInt(den);
@@ -54,7 +56,7 @@ await spike.run(async (s) => {
       fees.some((f) => f.collector === POT && f.amount === expectedTax),
       fees.map((f) => `${f.amount} -> ${f.collector}`).join('; ') || 'no fee',
     );
-    s.check('sell: HOUSE receives the tokens net of tax', tokenDelta(sell.record, tokenId, HOUSE) === sold - expectedTax);
+    s.check('sell: the desk receives the tokens net of tax', tokenDelta(sell.record, tokenId, DESK) === sold - expectedTax);
   }
 
   // Negative: without the player's signature the whole swap is rejected.

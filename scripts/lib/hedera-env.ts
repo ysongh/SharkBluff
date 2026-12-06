@@ -3,7 +3,7 @@ import { TESTNET_MIRROR_URL, parsePrivateKey, type Signer } from '@shark-bluff/h
 import { cleanEnv, loadEnvLocal, missingVars } from './env.ts';
 
 export const OPERATOR_VARS = ['OPERATOR_ID', 'OPERATOR_KEY'] as const;
-export const SYSTEM_VARS = ['HOUSE_ID', 'HOUSE_KEY', 'POT_ID', 'POT_KEY', 'SHARK_ID', 'SHARK_KEY'] as const;
+export const SYSTEM_VARS = ['HOUSE_ID', 'HOUSE_KEY', 'POT_ID', 'POT_KEY', 'SHARK_ID', 'SHARK_KEY', 'DESK_ID', 'DESK_KEY'] as const;
 
 const ACCOUNT_ID = /^0\.0\.\d+$/;
 
@@ -25,13 +25,15 @@ export interface HederaEnv {
   house?: Signer;
   pot?: Signer;
   shark?: Signer;
+  /** The sell desk: sells credit it, so the exit tax applies (the treasury is fee-exempt, VERIFY S1). */
+  desk?: Signer;
   tax: { num: number; den: number };
   startHbar: string;
 }
 
 export type EnvResult = { ok: true; env: HederaEnv } | { ok: false; problem: string };
 
-function systemSigner(role: 'HOUSE' | 'POT' | 'SHARK'): Signer {
+function systemSigner(role: 'HOUSE' | 'POT' | 'SHARK' | 'DESK'): Signer {
   const accountId = process.env[`${role}_ID`] ?? '';
   if (!ACCOUNT_ID.test(accountId)) throw new Error(`${role}_ID must look like 0.0.12345`);
   try {
@@ -71,7 +73,7 @@ export function loadHederaEnv(opts: { systemAccounts: boolean }): EnvResult {
   }
   try {
     const system = opts.systemAccounts
-      ? { house: systemSigner('HOUSE'), pot: systemSigner('POT'), shark: systemSigner('SHARK') }
+      ? { house: systemSigner('HOUSE'), pot: systemSigner('POT'), shark: systemSigner('SHARK'), desk: systemSigner('DESK') }
       : {};
     return {
       ok: true,

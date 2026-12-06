@@ -1,6 +1,11 @@
 // S1 (PRP §4.2 VERIFY): transfers sent by HOUSE (buys, setup) and by POT
 // (payouts) are NOT taxed; transfers sent by players ARE (TAX_NUM/TAX_DEN to POT,
-// netOfTransfers=false). If not, try the PRP fallbacks in order:
+// netOfTransfers=false).
+// Testnet (2026-12-06) exempts the treasury from custom fees even as a receiver,
+// so a sell to HOUSE escapes the tax. Sells therefore go to the sell desk (DESK, a
+// plain account), and case (b) checks a sell to DESK. Two observations record the
+// reason: a sell to HOUSE is untaxed, and DESK's sweep back to HOUSE is untaxed.
+// If the design fails, try the PRP fallbacks in order:
 //   1. add HOUSE as collector of a negligible fixed fee, allCollectorsAreExempt=true
 //   2. make HOUSE the collector of the 20% fee (POT becomes a ledger sub-balance)
 // Runs on a throwaway token with the production fee configuration.
@@ -20,6 +25,7 @@ await spike.run(async (s) => {
   const ctx = spikeContext(s);
   const HOUSE = ctx.house.accountId;
   const POT = ctx.pot.accountId;
+  const DESK = ctx.desk.accountId;
   const { num, den } = ctx.env.tax;
   const tax = (units: bigint) => (units * BigInt(num)) / BigInt(den);
 
@@ -52,15 +58,15 @@ await spike.run(async (s) => {
     const sold = 5_000n;
     const b = await moveTokens(s, {
       ...common,
-      label: `${label} (b) P1 -> HOUSE 50.00 (sell shape)`,
+      label: `${label} (b) P1 -> DESK 50.00 (sell shape: to the sell desk)`,
       payer: ctx.houseClient,
       signers: [p1.privateKey],
       from: p1.accountId,
-      to: HOUSE,
+      to: DESK,
       units: sold,
     });
     const sellTaxed = s.observe(
-      `(b) a player selling to HOUSE pays ${num}/${den} to ${collector === POT ? 'POT' : 'HOUSE'}`,
+      `(b) a player selling to the desk pays ${num}/${den} to ${collector === POT ? 'POT' : 'HOUSE'}`,
       b.ok && b.fees.some((f) => f.collector === collector && f.amount === tax(sold)),
       `expected ${tax(sold)} units`,
     );
@@ -95,10 +101,34 @@ await spike.run(async (s) => {
     return { houseUntaxed, sellTaxed, potUntaxed, p2pTaxed };
   }
 
-  const primary = await runCase('primary design: 20% to POT', POT, true);
+  const primary = await runCase('primary design: 20% to POT, sells to the desk', POT, true);
+
+  // Why sells go to the desk, and the desk's way back (observations, not part of the verdict).
+  const common = { tokenId, potId: POT };
+  const toHouse = await moveTokens(s, {
+    ...common,
+    label: 'observe: P1 -> HOUSE 10.00 (a sell straight to the treasury)',
+    payer: ctx.houseClient,
+    signers: [p1.privateKey],
+    from: p1.accountId,
+    to: HOUSE,
+    units: 1_000n,
+  });
+  s.observe('a transfer into HOUSE (the treasury) is untaxed, which is why sells go to the desk', toHouse.ok && toHouse.fees.length === 0);
+  const sweep = await moveTokens(s, {
+    ...common,
+    label: 'observe: DESK -> HOUSE 10.00 (sweep back to the treasury)',
+    payer: ctx.houseClient,
+    signers: [ctx.desk.privateKey],
+    from: DESK,
+    to: HOUSE,
+    units: 1_000n,
+  });
+  s.observe('a sweep from the desk back to HOUSE is untaxed', sweep.ok && sweep.fees.length === 0);
+
   if (primary.houseUntaxed && primary.sellTaxed && primary.potUntaxed && primary.p2pTaxed) {
-    s.check('PRP §4.2 holds as designed: HOUSE and POT untaxed, player transfers taxed to POT', true);
-    return 'primary design holds, no fallback needed';
+    s.check('PRP §4.2 holds with the sell desk: HOUSE and POT untaxed; sells to the desk and player transfers taxed to POT', true);
+    return 'the sell-desk design holds, no fallback needed';
   }
   if (!primary.sellTaxed || !primary.p2pTaxed) {
     s.check('player transfers are taxed as designed', false, 'not covered by the PRP fallbacks');
@@ -133,8 +163,8 @@ await spike.run(async (s) => {
     'fee schedule -> fallback 2',
     await submit(ctx.houseClient, buildFeeScheduleUpdate(tokenId, exitTaxFees({ collectorId: HOUSE, numerator: num, denominator: den }))),
   );
-  // Under fallback 2 a sell to HOUSE nets the whole amount to HOUSE either way, so
-  // the decisive checks are (a) HOUSE untaxed and (d) player transfers taxed.
+  // Under fallback 2 HOUSE collects the fee itself, so the decisive checks are
+  // (a) HOUSE untaxed and (d) player transfers taxed.
   const f2 = await runCase('fallback 2', HOUSE, false);
   const ok = s.check('fallback 2 works: HOUSE untaxed, player transfers taxed to HOUSE', f2.houseUntaxed && f2.p2pTaxed);
   return ok

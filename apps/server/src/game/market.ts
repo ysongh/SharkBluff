@@ -9,11 +9,13 @@ import { diam, hbar, ms } from '../lib/util.ts';
 const CHART_POINTS = 300;
 
 /**
- * The server's view of the market: HOUSE and POT DIAM balances, loaded from
- * the mirror at boot and then moved by the server's own receipts (the source
- * of truth). Circulating supply = TOTAL − HOUSE (POT's tokens circulate).
+ * The server's view of the market: the house's and POT's DIAM balances, loaded
+ * from the mirror at boot and then moved by the server's own receipts (the
+ * source of truth). Circulating supply = TOTAL − house inventory (POT's tokens
+ * circulate).
  */
 export class Market {
+  /** The house's inventory: HOUSE (the treasury, which buys come from) plus the sell desk (which sells go to). */
   houseUnits: bigint = DIAM.supplyUnits;
   potUnits = 0n;
   history: ChartPoint[] = [];

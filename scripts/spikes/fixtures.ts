@@ -29,6 +29,8 @@ export interface SpikeContext {
   house: Signer;
   pot: Signer;
   shark: Signer;
+  /** The sell desk: sells go here, so the exit tax applies (the treasury is fee-exempt). */
+  desk: Signer;
 }
 
 /** Hedera spikes need OPERATOR plus the HOUSE/POT/SHARK accounts written by `pnpm run setup`. */
@@ -39,6 +41,7 @@ export function spikeContext(s: Spike): SpikeContext {
   const house = env.house!;
   const pot = env.pot!;
   const shark = env.shark!;
+  const desk = env.desk!;
   return {
     env,
     op: s.track(createClient('testnet', env.operator)),
@@ -48,6 +51,7 @@ export function spikeContext(s: Spike): SpikeContext {
     house,
     pot,
     shark,
+    desk,
   };
 }
 

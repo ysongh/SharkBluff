@@ -49,6 +49,7 @@ export interface ChainResult {
 
 /** DIAM each system account actually received in a transfer, from its record. */
 export interface TransferActual {
+  /** HOUSE plus the sell desk: the house's inventory (sells credit the desk). */
   houseUnits: bigint;
   potUnits: bigint;
   sharkUnits: bigint;
@@ -77,6 +78,8 @@ export interface ChainGateway {
   readonly houseId: string;
   readonly potId: string;
   readonly sharkId: string;
+  /** The sell desk (see HederaConfig.deskId): sells and Shark dumps credit it, so the exit tax applies. */
+  readonly deskId: string;
   readonly operatorId: string;
   /** The public mirror node REST base URL (the Verify page re-reads HCS from it). */
   readonly mirrorUrl: string;
@@ -124,7 +127,7 @@ export interface ChainGateway {
   setExitTax(p: { txId: string; tax: Tax | null }): Promise<ChainResult>;
   receipt(txId: string): Promise<ReceiptLookup | null>;
   mirrorTx(txId: string): Promise<{ result: string; entityId: string | null } | null>;
-  /** DIAM balances of the system accounts from the mirror node (used at boot). */
+  /** DIAM balances of the system accounts from the mirror node (used at boot); houseUnits includes the desk. */
   balances(): Promise<{ houseUnits: bigint | null; potUnits: bigint | null; sharkUnits: bigint | null }>;
   /** One account's DIAM balance as the mirror sees it (a few seconds behind consensus). */
   tokenBalance(accountId: string): Promise<bigint | null>;
@@ -170,6 +173,9 @@ export class HederaGateway implements ChainGateway {
   get sharkId() {
     return this.cfg.shark.accountId;
   }
+  get deskId() {
+    return this.cfg.deskId;
+  }
   get operatorId() {
     return this.cfg.operator.accountId;
   }
@@ -212,7 +218,7 @@ export class HederaGateway implements ChainGateway {
     if (result.ok && result.record) {
       const token = this.cfg.tokenId;
       actual = {
-        houseUnits: tokenDelta(result.record, token, this.houseId),
+        houseUnits: tokenDelta(result.record, token, this.houseId) + tokenDelta(result.record, token, this.deskId),
         potUnits: tokenDelta(result.record, token, this.potId),
         sharkUnits: tokenDelta(result.record, token, this.sharkId),
         taxUnits: assessedFees(result.record, token)
@@ -290,8 +296,14 @@ export class HederaGateway implements ChainGateway {
 
   async balances() {
     const read = (accountId: string) => mirrorTokenBalance(this.cfg.mirrorUrl, accountId, this.cfg.tokenId);
-    const [houseUnits, potUnits, sharkUnits] = await Promise.all([read(this.houseId), read(this.potId), read(this.sharkId)]);
-    return { houseUnits, potUnits, sharkUnits };
+    const [house, potUnits, sharkUnits, desk] = await Promise.all([
+      read(this.houseId),
+      read(this.potId),
+      read(this.sharkId),
+      read(this.deskId),
+    ]);
+    // A desk that has never received DIAM has no token relationship yet (null): it holds none.
+    return { houseUnits: house == null ? null : house + (desk ?? 0n), potUnits, sharkUnits };
   }
 
   tokenBalance(accountId: string): Promise<bigint | null> {

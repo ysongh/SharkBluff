@@ -48,7 +48,7 @@ The times are from the scripted Shark's timing and vary by a tick or two.
 | 0:20–2:30 | **The Shark's first plan:** a plan commit, dumps, a rumor, then an offer to you (people get offers before bots). Open the sell dialog to show its cost line, then cancel. Decline the offer. If the price falls 6% or more, the crash banner appears. | 4 |
 | about 3:05 | Your streak reaches 2x, 30% of the round after your buy. | (5) |
 | about 3:15–4:30 | **The Shark's next plan:** when one of its actions runs, the green tip banner appears for you. | 5 |
-| Right after the tip | Lock **M** (90 s, 2x). Open the freeze transaction and the schedule on Hashscan. After 90 s, reload the schedule: it shows as executed. | 6 |
+| Right after the tip | Lock **M** (90 s, 2x). Open the freeze transaction on Hashscan. When the lock ends, open the topic on Hashscan: its `unlock` message has the unfreeze transaction's ID. | 6 |
 | Any time | The snapshot chip goes from `(0/3 hit)` to `(1/3 hit)`, and your points jump. Three snapshots fall at random between 0:30 and 9:30. | 7 |
 | 10:00 | The round ends. Capture the round-end card, your payout link, then the cash-out window (2 min). Click **Verify this round →**. | 8 |
 | A few minutes after the end | Open `/shark`, once the round-end ENS updates are mined: Sepolia sends one transaction per name, one at a time. | 9 |
@@ -57,8 +57,6 @@ The times are from the scripted Shark's timing and vary by a tick or two.
 
 - **No crash:** raise the odds with `SHARK_TICK_SECONDS=10`, which needs a restart.
 - **No tip by 5:00:** the next plan comes about a minute after the current one finishes.
-- **No schedule:** if the lock panel says `Unfrozen by the server at the end (no schedule)`, the
-  S2 fallback was used. Say so in the narration, and show the `unlock` message on HCS instead.
 - **No ENS records:** if `/shark` shows no records, skip beat 9. Don't show stale or typed-in
   values.
 
@@ -110,16 +108,20 @@ The times are from the scripted Shark's timing and vary by a tick or two.
   shakeout, and the Shark plans to buy back. It committed this plan's hash to Hedera before it
   acted, so anyone can check later that the tip told the truth."
 
-### 6. Lock: frozen, with the scheduled unlock on Hashscan (1:30–1:55)
+### 6. Lock: frozen on Hedera, unfrozen at the end (1:30–1:55)
+
+PRP §14 asks for the scheduled unlock on Hashscan. Testnet refuses to schedule an unfreeze (spike
+S2), so this beat shows the freeze and the server's unfreeze instead. The lock panel says
+`Unfrozen by the server at the end (no schedule)`.
 
 - **On screen:**
   - press M in the lock panel: `Frozen on Hedera for {time}`;
   - the freeze transaction on Hashscan;
-  - the schedule page: an unfreeze set to run at the lock's end;
-  - optional cut: the same schedule page later, executed.
+  - optional cut: after the lock ends, the `unlock` message on the HCS topic and its unfreeze
+    transaction.
 - **Say:** "Now I lock for 2x points. Hedera freezes my DIAM, so I really can't sell, and I can't
-  panic either. The unlock is already scheduled on Hedera: here's the schedule on Hashscan. When
-  the lock ends, the network unfreezes me by itself."
+  panic either. Here's the freeze on Hashscan. When the lock ends, the server unfreezes me and
+  logs the unfreeze on Hedera."
 
 ### 7. Snapshot hit (1:55–2:05)
 

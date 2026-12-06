@@ -44,6 +44,7 @@ export class FakeChain implements ChainGateway {
   readonly houseId = '0.0.9001';
   readonly potId = '0.0.9002';
   readonly sharkId = '0.0.9003';
+  readonly deskId = '0.0.9004';
   readonly topicId = '0.0.9100';
   readonly operatorId = '0.0.2';
   readonly mirrorUrl = TESTNET_MIRROR_URL;
@@ -84,6 +85,7 @@ export class FakeChain implements ChainGateway {
     this.tokens.set(this.houseId, 1_000_000_000n);
     this.tokens.set(this.potId, 0n);
     this.tokens.set(this.sharkId, 0n);
+    this.tokens.set(this.deskId, 0n);
     this.hbar.set(this.houseId, 100_000_000_000n);
     this.hbar.set(this.potId, 2_000_000_000n);
     this.hbar.set(this.sharkId, 0n);
@@ -179,18 +181,28 @@ export class FakeChain implements ChainGateway {
   }
 
   /**
-   * Inclusive fractional fee on tokens sent by anyone but HOUSE or POT while the
-   * fee schedule is on: it comes out of the receivers' credit and goes to POT.
+   * The inclusive fractional fee as testnet assesses it (VERIFY S1, 2026-12-06):
+   * while the fee schedule is on, a credit is taxed only when neither the sender
+   * nor that receiver is exempt. HOUSE (the treasury) and POT (the collector) are
+   * exempt, so buys, payouts and transfers into HOUSE are untaxed, while sells to
+   * the desk, offers to the Shark and player-to-player transfers are taxed. The
+   * fee comes out of the receiver's credit and goes to POT.
    */
   #moveTokens(txId: string, moves: TransferRequest['token']): TransferActual {
+    const exempt = (accountId: string) => accountId === this.houseId || accountId === this.potId;
     const sender = moves.find((m) => m.amount < 0n);
-    const taxed = this.feeOn && sender != null && sender.accountId !== this.houseId && sender.accountId !== this.potId;
-    const before = { house: this.tokens.get(this.houseId)!, pot: this.tokens.get(this.potId)!, shark: this.tokens.get(this.sharkId)! };
+    const senderTaxable = this.feeOn && sender != null && !exempt(sender.accountId);
+    const before = {
+      house: this.tokens.get(this.houseId)!,
+      desk: this.tokens.get(this.deskId)!,
+      pot: this.tokens.get(this.potId)!,
+      shark: this.tokens.get(this.sharkId)!,
+    };
     const deltas = new Map<string, bigint>();
     let fee = 0n;
     for (const move of moves) {
       let credit = move.amount;
-      if (taxed && move.amount > 0n) {
+      if (senderTaxable && move.amount > 0n && !exempt(move.accountId)) {
         const part = (move.amount * this.tax.num) / this.tax.den;
         fee += part;
         credit -= part;
@@ -207,7 +219,7 @@ export class FakeChain implements ChainGateway {
       this.movements.set(accountId, list);
     }
     return {
-      houseUnits: this.tokens.get(this.houseId)! - before.house,
+      houseUnits: this.tokens.get(this.houseId)! - before.house + (this.tokens.get(this.deskId)! - before.desk),
       potUnits: this.tokens.get(this.potId)! - before.pot,
       sharkUnits: this.tokens.get(this.sharkId)! - before.shark,
       taxUnits: fee,
@@ -329,8 +341,9 @@ export class FakeChain implements ChainGateway {
   }
 
   async balances() {
+    const house = this.tokens.get(this.houseId);
     return {
-      houseUnits: this.tokens.get(this.houseId) ?? null,
+      houseUnits: house == null ? null : house + (this.tokens.get(this.deskId) ?? 0n),
       potUnits: this.tokens.get(this.potId) ?? null,
       sharkUnits: this.tokens.get(this.sharkId) ?? null,
     };

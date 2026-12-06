@@ -329,6 +329,10 @@ test('sell: the dry run shows the exact PRP §4.4 text; the sell pays 20% to POT
   assert.equal(chain.calls.swap, swapsBefore + 1);
   assert.equal(chain.tokens.get(chain.potId), 200n);
   assert.equal(chain.tokens.get(alice.accountId), 8_990n);
+  // The DIAM goes to the sell desk, not to HOUSE: Hedera exempts the treasury from
+  // custom fees (VERIFY S1), so only a credit to the desk pays the exit tax.
+  assert.equal(chain.tokens.get(chain.deskId), 800n);
+  assert.equal(chain.tokens.get(chain.houseId), 1_000_000_000n - 9_990n);
 
   const s = await state(alice.cookie);
   assert.equal(s.me?.points, '0'); // FORFEIT_MODE=all
