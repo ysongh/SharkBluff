@@ -320,3 +320,127 @@ transfer straight into HOUSE is untaxed, and so is the desk's sweep back to HOUS
 | [`0.0.11756677@1796532700.056521762`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532700.056521762) | SUCCESS | restore the exit tax (cash-out window closes) |
 | [`0.0.11756677@1796532700.839952555`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532700.839952555) | SUCCESS | P -> DESK 10.00 after restore |
 
+
+## Database, core loop and round 1 (2026-12-06, UTC)
+
+- **Database:** `pnpm db:migrate` applied all 5 migrations to Supabase (session pooler).
+  `pnpm db:check` passed every check:
+  - TLS 1.3 with the certificate and hostname verified;
+  - Postgres 17.12;
+  - exact `BIGINT` round-trips;
+  - no access to the `sharkbluff` schema for `anon`, `authenticated` or `service_role`;
+  - the Data API refuses the schema (HTTP 406).
+- **`pnpm check:core-loop`: PASS.**
+  - A real join created player [`0.0.11763360`](https://hashscan.io/testnet/account/0.0.11763360)
+    in 2384 ms end to end.
+  - The player bought 71.39 DIAM for 0.99996966 HBAR, then sold 35.69 DIAM to the sell desk.
+  - The sell's record shows the predicted 7.13 DIAM exit tax paid to POT.
+  - The test started round 1.
+- **Round 1, settled by an ad-hoc script** (the e2e server assembly, ENS off; not committed):
+  - it ended the round early, as `POST /api/admin/round/end` does;
+  - it posted the round's HCS messages and paid the pot from POT;
+  - it cleared the exit tax for the cash-out window and restored it about 2 minutes later.
+- **A bug the core-loop test found:** Hedera no longer answers `AccountBalanceQuery` (SDK
+  deprecation). The server therefore believed the Shark had 0 HBAR, and round 1's start topped
+  it up by the full 200 HBAR instead of 180. The Shark now holds 220 HBAR. Round 1's recorded
+  Shark PnL is off by those 20 HBAR. The server now reads the Shark's HBAR from the mirror node.
+
+### `pnpm check:core-loop`: PASS
+
+3 transactions.
+
+| Transaction | Status | What |
+|---|---|---|
+| [`0.0.11756281@1796565398.874874133`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565398.874874133) | ready | join: AccountCreate funded with START_HBAR |
+| [`0.0.11756677@1796565406.040797325`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565406.040797325) | 200 | buy: HBAR -> DIAM atomic swap |
+| [`0.0.11756677@1796565409.462551721`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565409.462551721) | 200 | sell: DIAM -> HBAR atomic swap with exit tax |
+
+### Round 1 settlement (ad-hoc script)
+
+6 transactions.
+
+| Transaction | Status | What |
+|---|---|---|
+| [`0.0.11756677@1796565769.516926716`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565769.516926716) | success | hcs_message |
+| [`0.0.11756678@1796565771.045801065`](https://hashscan.io/testnet/transaction/0.0.11756678@1796565771.045801065) | success | payout |
+| [`0.0.11756677@1796565774.561350795`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565774.561350795) | success | hcs_message |
+| [`0.0.11756677@1796565776.140771857`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565776.140771857) | success | hcs_message |
+| [`0.0.11756677@1796565778.427416024`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565778.427416024) | success | fee_waive |
+| [`0.0.11756677@1796565902.052107223`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565902.052107223) | success | fee_restore |
+
+## `pnpm e2e`: a full round on testnet (2026-12-06, UTC)
+
+Run with `START_HBAR=10 E2E_BOTS=4` on the command line, to save testnet HBAR. Every Hedera check
+passed. The run then stopped at its last step, the ENS read-back, because `SEPOLIA_RPC_URL` has no
+access token and QuickNode answered HTTP 401.
+
+Checks (verbatim):
+
+```
+PASS  a player joins with a funded custodial account (0.0.11763482)
+PASS  the player buys DIAM (142.62 DIAM)
+PASS  an S lock freezes the player on Hedera (0.0.11756677@1796565958.068630183)
+no    the unfreeze is scheduled on Hedera (S2) (server-timer fallback)
+PASS  a sell in the cash-out window pays no exit tax (200 tax 0)
+PASS  the player sold during the cash-out window
+PASS  the exit tax was waived and restored
+PASS  the lock ended with a confirmed unfreeze (timer)
+no    the network ran the scheduled unfreeze (S2) (timer)
+PASS  every payout transfer succeeded
+PASS  the snapshot reveal hashes to the commit
+PASS  every Shark plan reveal hashes to its commit (1 plans)
+PASS  the payout list hashes to round_end and splits the pot pro rata
+PASS  round_end is on HCS (seq 23)
+PASS  ENS record writes drained (one multicall per name) (0 still open)
+```
+
+`round_end: {"endMs":"1796566140092","paid":5,"parts":1,"payoutHash":"f67f6c13e90a908b621fb38de5cfe0be3009dc5c3a833d74afde5b19373b5825","potDiam":"1400.85","potUnits":"140085","roundId":"2","scored":5,"sharkBeatCrowd":false,"sharkPnlHbar":"-28.63134569","snapshotCommit":"f86ce87e5c89786ac47c177f3a5a6bc085f7334031e7282c4fb904fcbd477b8a","startMs":"1796565960092","type":"round_end","winners":5}`
+
+43 transactions. The HCS messages are on topic
+[`0.0.11756682`](https://hashscan.io/testnet/topic/0.0.11756682).
+
+| Transaction | Status | What |
+|---|---|---|
+| [`0.0.11756281@1796565943.585746722`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565943.585746722) | success | account_create |
+| [`0.0.11756281@1796565945.457768130`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565945.457768130) | success | account_create |
+| [`0.0.11756281@1796565948.099199578`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565948.099199578) | success | account_create |
+| [`0.0.11756281@1796565947.498406373`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565947.498406373) | success | account_create |
+| [`0.0.11756281@1796565948.248820759`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565948.248820759) | success | account_create |
+| [`0.0.11756677@1796565954.259123654`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565954.259123654) | success | buy |
+| [`0.0.11756677@1796565953.822087179`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565953.822087179) | success | hcs_message |
+| [`0.0.11756677@1796565958.068630183`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565958.068630183) | success | lock |
+| [`0.0.11756677@1796565961.796770486`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565961.796770486) | failed | unlock_schedule |
+| [`0.0.11756677@1796565959.303973909`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565959.303973909) | success | hcs_message |
+| [`0.0.11756679@1796565960.751140322`](https://hashscan.io/testnet/transaction/0.0.11756679@1796565960.751140322) | success | hcs_message |
+| [`0.0.11756677@1796565970.751179633`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565970.751179633) | success | unlock |
+| [`0.0.11756677@1796565968.133268636`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565968.133268636) | success | hcs_message |
+| [`0.0.11756677@1796565973.685042452`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565973.685042452) | success | buy |
+| [`0.0.11756679@1796565979.968323729`](https://hashscan.io/testnet/transaction/0.0.11756679@1796565979.968323729) | success | shark_dump |
+| [`0.0.11756679@1796565985.159632196`](https://hashscan.io/testnet/transaction/0.0.11756679@1796565985.159632196) | success | hcs_message |
+| [`0.0.11756677@1796566001.048313618`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566001.048313618) | success | buy |
+| [`0.0.11756679@1796566002.891366204`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566002.891366204) | success | shark_dump |
+| [`0.0.11756679@1796566006.698559078`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566006.698559078) | success | hcs_message |
+| [`0.0.11756677@1796566002.382349164`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566002.382349164) | success | buy |
+| [`0.0.11756677@1796566015.805151359`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566015.805151359) | success | buy |
+| [`0.0.11756679@1796566021.971743958`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566021.971743958) | success | shark_dump |
+| [`0.0.11756679@1796566021.791432350`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566021.791432350) | success | hcs_message |
+| [`0.0.11756677@1796566032.793373232`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566032.793373232) | success | buy |
+| [`0.0.11756677@1796566039.954170039`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566039.954170039) | success | hcs_message |
+| [`0.0.11756679@1796566040.622013904`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566040.622013904) | success | shark_dump |
+| [`0.0.11756679@1796566044.757842368`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566044.757842368) | success | hcs_message |
+| [`0.0.11756677@1796566048.053551136`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566048.053551136) | success | sell |
+| [`0.0.11756677@1796566051.743615286`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566051.743615286) | success | hcs_message |
+| [`0.0.11756677@1796566062.666496801`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566062.666496801) | success | hcs_message |
+| [`0.0.11756679@1796566062.850823565`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566062.850823565) | success | hcs_message |
+| [`0.0.11756679@1796566066.469994208`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566066.469994208) | success | hcs_message |
+| [`0.0.11756679@1796566084.698423834`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566084.698423834) | success | hcs_message |
+| [`0.0.11756679@1796566102.479453442`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566102.479453442) | success | hcs_message |
+| [`0.0.11756679@1796566122.063013341`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566122.063013341) | success | shark_buy |
+| [`0.0.11756679@1796566122.643011050`](https://hashscan.io/testnet/transaction/0.0.11756679@1796566122.643011050) | success | hcs_message |
+| [`0.0.11756677@1796566134.788203196`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566134.788203196) | success | hcs_message |
+| [`0.0.11756678@1796566138.699127300`](https://hashscan.io/testnet/transaction/0.0.11756678@1796566138.699127300) | success | payout |
+| [`0.0.11756677@1796566142.484354509`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566142.484354509) | success | hcs_message |
+| [`0.0.11756677@1796566142.954950817`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566142.954950817) | success | hcs_message |
+| [`0.0.11756677@1796566147.238735613`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566147.238735613) | success | fee_waive |
+| [`0.0.11756677@1796566149.673580982`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566149.673580982) | success | sell |
+| [`0.0.11756677@1796566268.913716693`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566268.913716693) | success | fee_restore |

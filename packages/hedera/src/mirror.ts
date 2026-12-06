@@ -43,6 +43,20 @@ export async function mirrorTransaction(
   return body == null ? null : TransactionsResponse.parse(body).transactions;
 }
 
+const AccountResponse = z.object({
+  balance: z.object({ balance: z.union([z.number().int(), z.string().regex(/^\d+$/)]) }),
+});
+
+/**
+ * An account's HBAR balance in tinybars as the mirror sees it (a few seconds
+ * behind consensus), or null if the mirror does not know the account. The
+ * network no longer answers AccountBalanceQuery (SDK 2.91 deprecation).
+ */
+export async function mirrorHbarBalance(mirrorUrl: string, accountId: string): Promise<bigint | null> {
+  const body = await getJson(`${mirrorUrl}/accounts/${accountId}`);
+  return body == null ? null : BigInt(AccountResponse.parse(body).balance.balance);
+}
+
 const AccountTokensResponse = z.object({
   tokens: z.array(z.object({ token_id: z.string(), balance: z.union([z.number(), z.string()]) })),
 });

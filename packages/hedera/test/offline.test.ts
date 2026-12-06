@@ -33,6 +33,7 @@ import {
   exitTaxFees,
   fanOut,
   fromMirrorTxId,
+  mirrorHbarBalance,
   parsePrivateKey,
   toMirrorTxId,
   tokenMovements,
@@ -306,4 +307,23 @@ test('token movements: the net change of one account per successful transaction'
     { txId: '0.0.7@1700000070.000000004?scheduled', consensusTs: '1700000071.000000004', units: 250n },
   ]);
   assert.deepEqual(tokenMovements(page, HOUSE, '0.0.9999'), []);
+});
+
+test('mirrorHbarBalance reads tinybars from the mirror account endpoint; an unknown account is null', async () => {
+  // The network no longer answers AccountBalanceQuery, so the Shark's HBAR comes from the mirror.
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    urls.push(url);
+    if (url.endsWith('/accounts/0.0.404')) return new Response('{"_status":{"messages":[{"message":"Not found"}]}}', { status: 404 });
+    return new Response(JSON.stringify({ account: '0.0.5', balance: { balance: 22_000_000_000, timestamp: '1796565400.000000000', tokens: [] } }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    assert.equal(await mirrorHbarBalance('https://mirror.example/api/v1', '0.0.5'), 22_000_000_000n);
+    assert.equal(await mirrorHbarBalance('https://mirror.example/api/v1', '0.0.404'), null);
+    assert.deepEqual(urls, ['https://mirror.example/api/v1/accounts/0.0.5', 'https://mirror.example/api/v1/accounts/0.0.404']);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

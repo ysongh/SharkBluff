@@ -365,3 +365,51 @@ no key-like or credential-like content in the logs
 2. Fill in the ENS settings (`SEPOLIA_RPC_URL`, `ENS_OWNER_PRIVATE_KEY`, with Sepolia ETH). Then
    `pnpm spike:s5` and `pnpm ens:setup`.
 3. Deploy, then record the video and submit (`docs/submission-checklist.md`).
+
+## Addendum: the database, the core loop and a full round (later on 2026-12-06)
+
+The owner filled in the Supabase and Sepolia settings. Full masked outputs are at the end of
+[phase-5b-logs.md](phase-5b-logs.md).
+
+| Command | Exit | Result |
+|---|---|---|
+| `pnpm db:migrate`, direct connection | 1 | `FAIL: getaddrinfo ENOTFOUND db.qqrbjqcxdxyzjgdzsiwf.supabase.co`. The host is IPv6-only, so the owner switched to the session pooler |
+| `pnpm db:migrate`, session pooler | 0 | `PASS: 5 applied, 0 already applied` |
+| `pnpm db:check` | 0 | every check `PASS`, including verified TLS 1.3, Postgres 17.12, and the schema closed to `anon`/`authenticated`/`service_role` and to the Data API |
+| `pnpm spike:s5` | 1 | HTTP 401 from the Sepolia RPC: `SEPOLIA_RPC_URL` has no token path. `sharkbluff.eth` has no resolver on Sepolia (not registered) |
+| `pnpm check:core-loop` | 0 | `=== P1 RESULT: PASS (join 2384 ms; buy and sell settled on testnet)`, with the sell's 7.13 DIAM tax paid to POT as predicted |
+| round 1 settlement (ad-hoc) | 0 | `no open round: settled, cash-out window closed`; `exit tax on DIAM: in force` |
+| `START_HBAR=10 E2E_BOTS=4 pnpm e2e` | 1 | every Hedera check passed; it stopped at the ENS read-back (HTTP 401) |
+
+**Two fixes, both after the feature freeze:**
+
+1. **The Shark's HBAR comes from the mirror node.**
+   - Hedera no longer answers `AccountBalanceQuery`, so the server read the Shark as having 0
+     HBAR. Round 1's start then topped it up with the full 200 HBAR instead of 180.
+   - `packages/hedera/src/mirror.ts` gains `mirrorHbarBalance`, with a unit test.
+   - `apps/server/src/chain/gateway.ts` uses it, and the dead `hbarBalance` helper is removed.
+   - Checked live: it read 22,000,000,000 tinybars for the Shark.
+2. **`apps/server/src/index.ts` resolves a relative `DATABASE_CA_CERT`** against the repository
+   root. Under `pnpm dev` the server runs in `apps/server`, so `./certs/supabase-ca.crt` was not
+   found.
+
+**Owner's local settings:** I added the `0x` prefix to `ENS_OWNER_PRIVATE_KEY` in `.env.local`.
+MetaMask exports keys without it, and the config requires it. No other value changed.
+
+**After these fixes:** all tests pass (hedera now has 19), as do typecheck, build and the docs
+check. Evidence: 154 transactions in `docs/evidence.md`.
+
+**Results worth knowing:**
+
+- In e2e's 3-minute round the Shark lost 28.63 HBAR. Its dumps are taxed 20% like anyone's, which
+  filled a 1,400.85 DIAM pot for 5 holders.
+- Round 1's recorded Shark PnL is off by the 20 HBAR over-funding.
+- OPERATOR's balance must now cover the joins during judging.
+
+**Still open:**
+
+- ENS needs the full QuickNode URL with its token, and `sharkbluff.eth` registered on Sepolia
+  with wallet `0xaD609fDFEa6D40c9F3EDc24748a6E048Af36a349`, which holds 0.397 Sepolia ETH.
+  Otherwise, go Hedera-only.
+- The deployment, the video and the form.
+

@@ -1014,3 +1014,361 @@ await spike.run(async (s) => {
   return 'see the checks above';
 });
 ```
+
+## Later on 2026-12-06: the database, the core loop, round 1 and e2e
+
+Each command ran through a wrapper that masks every secret from `.env.local` before printing. One
+early run over-masked a non-secret value (`SHARK_START_TOKENS`, 20000), which the wrapper then stopped doing.
+
+## `pnpm spike:s5` (exit 1): the RPC URL has no token
+
+```
+
+> shark-bluff@ spike:s5 /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/spikes/s5-ens-subname.ts
+
+=== S5: ENS subname + text record on Sepolia (PRP §7)
+  Sepolia via SEPOLIA_RPC_URL; Universal Resolver 0xeeeeeeee14d718c2b47d9923deab1335e144eeee
+--- S5 transaction IDs (0):
+=== S5 RESULT: FAIL (stopped: HTTP request failed.
+
+Status: 401
+URL: <SEPOLIA_RPC_URL masked>/
+Request body: {"method":"eth_blockNumber"}
+
+Details: "UNAUTHORIZED"
+Version: viem@2.58.8)
+ ELIFECYCLE  Command failed with exit code 1.
+```
+
+## Read-only ENS owner check (public RPC)
+
+```
+owner address: 0xaD609fDFEa6D40c9F3EDc24748a6E048Af36a349
+Sepolia ETH: 0.3969084183090223
+sharkbluff.eth resolver: 0x0000000000000000000000000000000000000000
+sharkbluff.eth resolves to address: null
+```
+
+## `pnpm db:migrate` with the direct connection (exit 1)
+
+```
+
+> shark-bluff@ db:migrate /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/db-migrate.ts
+
+target: supabase-direct db.qqrbjqcxdxyzjgdzsiwf.supabase.co:5432/postgres (tls verify-full, pool max 5)
+FAIL: getaddrinfo ENOTFOUND db.qqrbjqcxdxyzjgdzsiwf.supabase.co
+ ELIFECYCLE  Command failed with exit code 1.
+```
+
+## `pnpm db:migrate` with the session pooler (exit 0)
+
+```
+
+> shark-bluff@ db:migrate /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/db-migrate.ts
+
+target: supabase-session-pooler aws-1-us-west-2.pooler.supabase.com:5432/postgres (tls verify-full, pool max 5)
+  applied          202612032<SHARK_START_TOKENS masked>_private_schema.sql
+  applied          20261204100000_core_loop.sql
+  applied          20261204180000_shark_and_events.sql
+  applied          20261204230000_locks_and_round_end.sql
+  applied          202612051<SHARK_START_TOKENS masked>_ens_jobs.sql
+PASS: 5 applied, 0 already applied
+```
+
+## `pnpm db:check` (exit 0)
+
+```
+
+> shark-bluff@ db:check /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/db-check.ts
+
+target: supabase-session-pooler aws-1-us-west-2.pooler.supabase.com:5432/postgres (tls verify-full, pool max 5)
+  PASS  connection mode (supabase-session-pooler)
+  PASS  connect (591 ms)
+  PASS  TLS encrypted and certificate verified (verify-full) (TLSv1.3)
+  PASS  server version (17.12)
+  PASS  BIGINT round-trips exactly as bigint
+  PASS  migrations (all applied)
+  PASS  anon has no access to schema sharkbluff
+  PASS  authenticated has no access to schema sharkbluff
+  PASS  service_role has no access to schema sharkbluff
+  PASS  Data API refuses schema sharkbluff (HTTP 406, PGRST106 schema not exposed)
+PASS
+```
+
+## `pnpm check:core-loop` (exit 0)
+
+```
+
+> shark-bluff@ check:core-loop /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/check-core-loop.ts
+
+=== P1: core loop on testnet: join, buy, sell through the real server
+{"level":40,"time":1796565404450,"pid":36534,"hostname":"ysongh","err":"Deprecated: AccountBalanceQuery is no longer supported. Use MirrorNodeAccountBalanceQuery or the mirror node REST API (GET /api/v1/accounts/{id}) to retrieve account balances.","msg":"shark: balance query failed; keeping the tracked HBAR"}
+  TX    join: AccountCreate funded with START_HBAR: 0.0.11756281@1796565398.874874133 [ready]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565398.874874133
+  PASS  join returns a ready custodial account (200 0.0.11763360)
+  join latency: 2384 ms end to end (server-measured 2250 ms)
+  yes   join within the ~10 s target (2384 ms)
+{"level":40,"time":1796565409237,"pid":36534,"hostname":"ysongh","err":"Deprecated: AccountBalanceQuery is no longer supported. Use MirrorNodeAccountBalanceQuery or the mirror node REST API (GET /api/v1/accounts/{id}) to retrieve account balances.","msg":"shark: balance query failed; keeping the tracked HBAR"}
+  started round 1 so points accrue
+  TX    buy: HBAR -> DIAM atomic swap: 0.0.11756677@1796565406.040797325 [200]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565406.040797325
+  PASS  buy settles (71.39 DIAM for 0.99996966 HBAR)
+  PASS  sell preview shows the PRP §4.4 text (Sell now and lose 60.181 pts and pay 7.13 DIAM tax to the pot.)
+  TX    sell: DIAM -> HBAR atomic swap with exit tax: 0.0.11756677@1796565409.462551721 [200]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565409.462551721
+  PASS  sell settles (35.69 DIAM)
+  PASS  the record shows the predicted exit tax paid to POT (VERIFY S1, player-sent sell) (tax 7.13 DIAM, preview 7.13 DIAM)
+--- P1 transaction IDs (3):
+  0.0.11756281@1796565398.874874133  ready  join: AccountCreate funded with START_HBAR
+  0.0.11756677@1796565406.040797325  200  buy: HBAR -> DIAM atomic swap
+  0.0.11756677@1796565409.462551721  200  sell: DIAM -> HBAR atomic swap with exit tax
+=== P1 RESULT: PASS (join 2384 ms; buy and sell settled on testnet)
+Deprecated: AccountBalanceQuery is no longer supported. Use MirrorNodeAccountBalanceQuery or the mirror node REST API (GET /api/v1/accounts/{id}) to retrieve account balances.
+Deprecated: AccountBalanceQuery is no longer supported. Use MirrorNodeAccountBalanceQuery or the mirror node REST API (GET /api/v1/accounts/{id}) to retrieve account balances.
+```
+
+## Settling round 1 (ad-hoc script, exit 0)
+
+```
+open round at start: 1 (live)
+round 1 ended early (as POST /api/admin/round/end does)
+no open round: settled, cash-out window closed
+exit tax on DIAM: in force
+chain operations (6):
+  0.0.11756677@1796565769.516926716  success  hcs_message
+  0.0.11756678@1796565771.045801065  success  payout
+  0.0.11756677@1796565774.561350795  success  hcs_message
+  0.0.11756677@1796565776.140771857  success  hcs_message
+  0.0.11756677@1796565778.427416024  success  fee_waive
+  0.0.11756677@1796565902.052107223  success  fee_restore
+```
+
+## Round status during e2e (read-only)
+
+```
+round 2: ended, started 322s ago, end -142s from now
+round 1: ended, started 875s ago, end -508s from now
+ens_jobs: pending=5, failed=2
+```
+
+## `START_HBAR=10 E2E_BOTS=4 pnpm e2e` (exit 1 at the ENS read-back)
+
+```
+
+> shark-bluff@ e2e /Users/yousonghou/Desktop/SharkBluff
+> tsx scripts/e2e-testnet.ts
+
+=== E2E: a fast round with bots on testnet through the real server
+  the Shark runs in scripted mode; ENS writes on
+{"level":40,"time":1796565952199,"pid":37247,"hostname":"ysongh","name":"p1-mxbwnm2h.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  bots: 4 (created 4)
+{"level":40,"time":1796565957645,"pid":37247,"hostname":"ysongh","name":"bot-paper-1.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  PASS  a player joins with a funded custodial account (0.0.11763482)
+  PASS  the player buys DIAM (142.62 DIAM)
+{"level":40,"time":1796565962157,"pid":37247,"hostname":"ysongh","name":"bot-diamond-2.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  round 2 started: 180s, then a 120s cash-out window
+{"level":40,"time":1796565966928,"pid":37247,"hostname":"ysongh","txId":"0.0.11756677@1796565961.796770486","status":"SCHEDULED_TRANSACTION_NOT_IN_WHITELIST","msg":"lock: scheduling the unfreeze failed; the server unfreezes at the lock end instead (PRP §4.5 fallback)"}
+{"level":40,"time":1796565967235,"pid":37247,"hostname":"ysongh","name":"bot-swing-3.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  PASS  an S lock freezes the player on Hedera (0.0.11756677@1796565958.068630183)
+  no    the unfreeze is scheduled on Hedera (S2) (server-timer fallback)
+{"level":40,"time":1796565972166,"pid":37247,"hostname":"ysongh","name":"bot-herd-4.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796565977242,"pid":37247,"hostname":"ysongh","name":"e2e-mxbwzfjm.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796565982178,"pid":37247,"hostname":"ysongh","name":"p1-mxbwnm2h.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796565987248,"pid":37247,"hostname":"ysongh","name":"bot-paper-1.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796565992168,"pid":37247,"hostname":"ysongh","name":"bot-diamond-2.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796565997193,"pid":37247,"hostname":"ysongh","name":"bot-swing-3.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566002182,"pid":37247,"hostname":"ysongh","name":"bot-herd-4.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566007241,"pid":37247,"hostname":"ysongh","name":"e2e-mxbwzfjm.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566042192,"pid":37247,"hostname":"ysongh","name":"p1-mxbwnm2h.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566047240,"pid":37247,"hostname":"ysongh","name":"bot-paper-1.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566052269,"pid":37247,"hostname":"ysongh","name":"bot-diamond-2.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566057233,"pid":37247,"hostname":"ysongh","name":"bot-swing-3.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566062250,"pid":37247,"hostname":"ysongh","name":"bot-herd-4.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566067258,"pid":37247,"hostname":"ysongh","name":"e2e-mxbwzfjm.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566132261,"pid":37247,"hostname":"ysongh","name":"p1-mxbwnm2h.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566137252,"pid":37247,"hostname":"ysongh","name":"bot-paper-1.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566142245,"pid":37247,"hostname":"ysongh","name":"bot-diamond-2.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566147371,"pid":37247,"hostname":"ysongh","name":"bot-swing-3.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566152268,"pid":37247,"hostname":"ysongh","name":"bot-herd-4.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  PASS  a sell in the cash-out window pays no exit tax (200 tax 0)
+{"level":40,"time":1796566157321,"pid":37247,"hostname":"ysongh","name":"shark.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566187332,"pid":37247,"hostname":"ysongh","name":"shark.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566247380,"pid":37247,"hostname":"ysongh","name":"e2e-mxbwzfjm.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566252351,"pid":37247,"hostname":"ysongh","name":"shark.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  PASS  the player sold during the cash-out window
+  PASS  the exit tax was waived and restored
+  PASS  the lock ended with a confirmed unfreeze (timer)
+  no    the network ran the scheduled unfreeze (S2) (timer)
+  payouts: 5 paid
+  PASS  every payout transfer succeeded
+  PASS  the snapshot reveal hashes to the commit
+  PASS  every Shark plan reveal hashes to its commit (1 plans)
+  PASS  the payout list hashes to round_end and splits the pot pro rata
+  PASS  round_end is on HCS (seq 23)
+  round_end: {"endMs":"1796566140092","paid":5,"parts":1,"payoutHash":"f67f6c13e90a908b621fb38de5cfe0be3009dc5c3a833d74afde5b19373b5825","potDiam":"1400.85","potUnits":"140085","roundId":"2","scored":5,"sharkBeatCrowd":false,"sharkPnlHbar":"-28.63134569","snapshotCommit":"f86ce87e5c89786ac47c177f3a5a6bc085f7334031e7282c4fb904fcbd477b8a","startMs":"1796565960092","type":"round_end","winners":5}
+  HCS messages this round: 19 (sha256 of the log 635b70629a2b4cfd…)
+  LINK  topic: https://hashscan.io/testnet/topic/0.0.11756682
+{"level":40,"time":1796566277348,"pid":37247,"hostname":"ysongh","name":"p1-mxbwnm2h.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566282386,"pid":37247,"hostname":"ysongh","name":"bot-paper-1.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566287379,"pid":37247,"hostname":"ysongh","name":"bot-diamond-2.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566292356,"pid":37247,"hostname":"ysongh","name":"bot-swing-3.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566297388,"pid":37247,"hostname":"ysongh","name":"bot-herd-4.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566342401,"pid":37247,"hostname":"ysongh","name":"shark.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566367412,"pid":37247,"hostname":"ysongh","name":"e2e-mxbwzfjm.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+{"level":40,"time":1796566462581,"pid":37247,"hostname":"ysongh","name":"shark.sharkbluff.eth","err":"HTTP request failed.","msg":"ens: could not prepare the records transaction (simulation or RPC); will retry"}
+  PASS  ENS record writes drained (one multicall per name) (0 still open)
+  TX    account_create: 0.0.11756281@1796565943.585746722 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565943.585746722
+  TX    account_create: 0.0.11756281@1796565945.457768130 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565945.457768130
+  TX    account_create: 0.0.11756281@1796565948.099199578 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565948.099199578
+  TX    account_create: 0.0.11756281@1796565947.498406373 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565947.498406373
+  TX    account_create: 0.0.11756281@1796565948.248820759 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756281@1796565948.248820759
+  TX    buy: 0.0.11756677@1796565954.259123654 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565954.259123654
+  TX    hcs_message: 0.0.11756677@1796565953.822087179 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565953.822087179
+  TX    lock: 0.0.11756677@1796565958.068630183 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565958.068630183
+  TX    unlock_schedule: 0.0.11756677@1796565961.796770486 [failed]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565961.796770486
+  TX    hcs_message: 0.0.11756677@1796565959.303973909 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565959.303973909
+  TX    hcs_message: 0.0.11756679@1796565960.751140322 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796565960.751140322
+  TX    unlock: 0.0.11756677@1796565970.751179633 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565970.751179633
+  TX    hcs_message: 0.0.11756677@1796565968.133268636 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565968.133268636
+  TX    buy: 0.0.11756677@1796565973.685042452 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796565973.685042452
+  TX    shark_dump: 0.0.11756679@1796565979.968323729 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796565979.968323729
+  TX    hcs_message: 0.0.11756679@1796565985.159632196 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796565985.159632196
+  TX    buy: 0.0.11756677@1796566001.048313618 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566001.048313618
+  TX    shark_dump: 0.0.11756679@1796566002.891366204 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566002.891366204
+  TX    hcs_message: 0.0.11756679@1796566006.698559078 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566006.698559078
+  TX    buy: 0.0.11756677@1796566002.382349164 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566002.382349164
+  TX    buy: 0.0.11756677@1796566015.805151359 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566015.805151359
+  TX    shark_dump: 0.0.11756679@1796566021.971743958 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566021.971743958
+  TX    hcs_message: 0.0.11756679@1796566021.791432350 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566021.791432350
+  TX    buy: 0.0.11756677@1796566032.793373232 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566032.793373232
+  TX    hcs_message: 0.0.11756677@1796566039.954170039 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566039.954170039
+  TX    shark_dump: 0.0.11756679@1796566040.622013904 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566040.622013904
+  TX    hcs_message: 0.0.11756679@1796566044.757842368 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566044.757842368
+  TX    sell: 0.0.11756677@1796566048.053551136 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566048.053551136
+  TX    hcs_message: 0.0.11756677@1796566051.743615286 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566051.743615286
+  TX    hcs_message: 0.0.11756677@1796566062.666496801 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566062.666496801
+  TX    hcs_message: 0.0.11756679@1796566062.850823565 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566062.850823565
+  TX    hcs_message: 0.0.11756679@1796566066.469994208 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566066.469994208
+  TX    hcs_message: 0.0.11756679@1796566084.698423834 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566084.698423834
+  TX    hcs_message: 0.0.11756679@1796566102.479453442 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566102.479453442
+  TX    shark_buy: 0.0.11756679@1796566122.063013341 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566122.063013341
+  TX    hcs_message: 0.0.11756679@1796566122.643011050 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756679@1796566122.643011050
+  TX    hcs_message: 0.0.11756677@1796566134.788203196 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566134.788203196
+  TX    payout: 0.0.11756678@1796566138.699127300 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756678@1796566138.699127300
+  TX    hcs_message: 0.0.11756677@1796566142.484354509 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566142.484354509
+  TX    hcs_message: 0.0.11756677@1796566142.954950817 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566142.954950817
+  TX    fee_waive: 0.0.11756677@1796566147.238735613 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566147.238735613
+  TX    sell: 0.0.11756677@1796566149.673580982 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566149.673580982
+  TX    fee_restore: 0.0.11756677@1796566268.913716693 [success]
+        https://hashscan.io/testnet/transaction/0.0.11756677@1796566268.913716693
+--- E2E transaction IDs (43):
+  0.0.11756281@1796565943.585746722  success  account_create
+  0.0.11756281@1796565945.457768130  success  account_create
+  0.0.11756281@1796565948.099199578  success  account_create
+  0.0.11756281@1796565947.498406373  success  account_create
+  0.0.11756281@1796565948.248820759  success  account_create
+  0.0.11756677@1796565954.259123654  success  buy
+  0.0.11756677@1796565953.822087179  success  hcs_message
+  0.0.11756677@1796565958.068630183  success  lock
+  0.0.11756677@1796565961.796770486  failed  unlock_schedule
+  0.0.11756677@1796565959.303973909  success  hcs_message
+  0.0.11756679@1796565960.751140322  success  hcs_message
+  0.0.11756677@1796565970.751179633  success  unlock
+  0.0.11756677@1796565968.133268636  success  hcs_message
+  0.0.11756677@1796565973.685042452  success  buy
+  0.0.11756679@1796565979.968323729  success  shark_dump
+  0.0.11756679@1796565985.159632196  success  hcs_message
+  0.0.11756677@1796566001.048313618  success  buy
+  0.0.11756679@1796566002.891366204  success  shark_dump
+  0.0.11756679@1796566006.698559078  success  hcs_message
+  0.0.11756677@1796566002.382349164  success  buy
+  0.0.11756677@1796566015.805151359  success  buy
+  0.0.11756679@1796566021.971743958  success  shark_dump
+  0.0.11756679@1796566021.791432350  success  hcs_message
+  0.0.11756677@1796566032.793373232  success  buy
+  0.0.11756677@1796566039.954170039  success  hcs_message
+  0.0.11756679@1796566040.622013904  success  shark_dump
+  0.0.11756679@1796566044.757842368  success  hcs_message
+  0.0.11756677@1796566048.053551136  success  sell
+  0.0.11756677@1796566051.743615286  success  hcs_message
+  0.0.11756677@1796566062.666496801  success  hcs_message
+  0.0.11756679@1796566062.850823565  success  hcs_message
+  0.0.11756679@1796566066.469994208  success  hcs_message
+  0.0.11756679@1796566084.698423834  success  hcs_message
+  0.0.11756679@1796566102.479453442  success  hcs_message
+  0.0.11756679@1796566122.063013341  success  shark_buy
+  0.0.11756679@1796566122.643011050  success  hcs_message
+  0.0.11756677@1796566134.788203196  success  hcs_message
+  0.0.11756678@1796566138.699127300  success  payout
+  0.0.11756677@1796566142.484354509  success  hcs_message
+  0.0.11756677@1796566142.954950817  success  hcs_message
+  0.0.11756677@1796566147.238735613  success  fee_waive
+  0.0.11756677@1796566149.673580982  success  sell
+  0.0.11756677@1796566268.913716693  success  fee_restore
+=== E2E RESULT: FAIL (stopped: HTTP request failed.
+
+Status: 401
+URL: <SEPOLIA_RPC_URL masked>/
+Request body: {"method":"eth_call","params":[{"data":"0xa1472844000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000160000000000000000000000000000000000000000000000000000000000000001d0c6532652d6d7862777a666a6d0a736861726b626c7566660365746800000000000000000000000000000000000000000000000000000000000000000000008459d1d43cfff699f929d9c74f05e0b0098824e02612c87587c4a98ceda896c585a1be23c10000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000001c636f6d2e736861726b626c7566662e726f756e64735f706c617965640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000014782d62617463682d676174657761793a74727565000000000000000000000000","to":"0xeeeeeeee14d718c2b47d9923deab1335e144eeee"},"latest"]}
+ 
+Raw Call Arguments:
+  to:    0xeeeeeeee14d718c2b47d9923deab1335e144eeee
+  data:  0xa1472844000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000160000000000000000000000000000000000000000000000000000000000000001d0c6532652d6d7862777a666a6d0a736861726b626c7566660365746800000000000000000000000000000000000000000000000000000000000000000000008459d1d43cfff699f929d9c74f05e0b0098824e02612c87587c4a98ceda896c585a1be23c10000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000001c636f6d2e736861726b626c7566662e726f756e64735f706c617965640000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000014782d62617463682d676174657761793a74727565000000000000000000000000
+ 
+Contract Call:
+  address:   0xeeeeeeee14d718c2b47d9923deab1335e144eeee
+  function:  resolveWithGateways(bytes name, bytes data, string[] gateways)
+  args:                         (0x0c6532652d6d7862777a666a6d0a736861726b626c7566660365746800, 0x59d1d43cfff699f929d9c74f05e0b0098824e02612c87587c4a98ceda896c585a1be23c10000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000001c636f6d2e736861726b626c7566662e726f756e64735f706c6179656400000000, ["x-batch-gateway:true"])
+
+Docs: https://viem.sh/docs/contract/readContract
+Details: "UNAUTHORIZED"
+Version: viem@2.58.8)
+ ELIFECYCLE  Command failed with exit code 1.
+```

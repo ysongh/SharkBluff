@@ -1,5 +1,4 @@
 import {
-  AccountBalanceQuery,
   AccountCreateTransaction,
   Hbar,
   type Client,
@@ -38,8 +37,3 @@ export async function createAccount(
   return { ...result, accountId: result.receipt?.accountId?.toString() ?? null };
 }
 
-/** Free query against consensus nodes (no mirror lag). */
-export async function hbarBalance(client: Client, accountId: string): Promise<bigint> {
-  const balance = await new AccountBalanceQuery().setAccountId(accountId).execute(client);
-  return BigInt(balance.hbars.toTinybars().toString());
-}

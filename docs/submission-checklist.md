@@ -37,7 +37,7 @@ Run the steps in this order. Each one prints PASS/FAIL and its transaction IDs. 
 
 - [x] `pnpm run setup`: the accounts (including the sell desk), the DIAM token and the HCS topic.
   Done 2026-12-06.
-- [ ] `pnpm db:migrate`, then `pnpm db:check`. These need `DATABASE_URL` and the CA certificate.
+- [x] `pnpm db:migrate`, then `pnpm db:check`: done 2026-12-06, every check passed.
 - [x] `pnpm spike:s1` … `s4` and `s6`, done 2026-12-06:
   - S1, S3 and S4 pass with the sell desk;
   - S2 uses the PRP's fallback (the server unfreezes at lock end);
@@ -46,12 +46,12 @@ Run the steps in this order. Each one prints PASS/FAIL and its transaction IDs. 
   The README's Known limitations section records both outcomes.
 - [ ] `pnpm spike:s5`: the ENS write path. It needs the Sepolia settings.
 - [ ] `pnpm ens:setup`: the Shark's records on Sepolia.
-- [ ] `pnpm check:core-loop`: a real join, buy and sell. It also prints the join latency, which is
+- [x] `pnpm check:core-loop`: a real join, buy and sell. Done 2026-12-06; the join took 2.4 s. It also prints the join latency, which is
   the README's "playing within about 10 s" claim.
-- [ ] `pnpm e2e`: a full fast round with bots, a lock and its unfreeze, payouts, the cash-out
+- [x] `pnpm e2e`: done 2026-12-06. Every Hedera check passed; only the ENS read-back failed, on the RPC URL's missing token. It ran a full fast round with bots, a lock and its unfreeze, payouts, the cash-out
   window and ENS writes.
 - [ ] `pnpm check:llm`: only if the demo or the deployment uses `SHARK_MODE=llm`.
-- [ ] **README feature map:**
+- [x] **README feature map:** every row now has real IDs. Still open:
   - the spike rows, the token and the HCS topic are filled in;
   - after `pnpm e2e`, replace the remaining _pending_ cells (HCS messages, round payouts, the
     full join) with real IDs from [evidence.md](evidence.md). PRP §3 requires this;

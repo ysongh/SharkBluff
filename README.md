@@ -7,9 +7,11 @@ Built during ETHGlobal Agentic Markets.
 
 > **Status:** the game is built and unit-tested.
 >
-> - **On Hedera testnet (2026-12-06):** setup and spikes S1–S4 and S6 ran. S1 led to the
+> - **On Hedera testnet and Supabase (2026-12-06):** setup, spikes S1–S4 and S6, the database
+>   checks, a real join, buy and sell through the server, and a full 3-minute round with bots
+>   (`pnpm e2e`) all ran. S1 led to the
 >   [sell desk](#known-limitations), and S2 uses the PRP's fallback.
-> - **Not yet run:** the database, the ENS writes on Sepolia, a full round, and the deployment.
+> - **Not yet run:** the ENS writes on Sepolia and the deployment.
 >
 > Real results go to [docs/evidence.md](docs/evidence.md) first, then into this README.
 
@@ -125,19 +127,19 @@ against a fake gateway.
 
 - **Testnet examples:** they come from the spikes, run on 2026-12-06 on throwaway tokens with the
   game's fee configuration. [docs/evidence.md](docs/evidence.md) lists every transaction.
-- **Rows marked _pending_** fill in when `pnpm e2e` runs a full round.
+- **Round examples:** they come from the full round `pnpm e2e` ran on the game token.
 
 | Feature | What it does in the game | Code | Testnet example |
 |---|---|---|---|
 | HTS custom fee | The 20% exit tax: a fractional fee (1/5, collected by POT). Sells go to the sell desk, because Hedera exempts the treasury (HOUSE) | `packages/hedera/src/token.ts` (`exitTaxFees`, `buildDiamTokenCreate`), `apps/server/src/game/trading.ts`, `scripts/setup.ts` | Game token [`0.0.11756680`](https://hashscan.io/testnet/token/0.0.11756680). A 50.00 DIAM sell to the desk, 10.00 taxed to POT: [`0.0.11756677@1796532679.038885415`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532679.038885415) (S1) |
-| Freeze | A lock freezes the player's DIAM (`TokenFreezeTransaction`, HOUSE holds the freeze key) | `packages/hedera/src/freeze.ts` (`buildFreeze`), `apps/server/src/game/locks.ts` | [`0.0.11756677@1796531831.583543671`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531831.583543671); a sell while frozen fails with `ACCOUNT_FROZEN_FOR_TOKEN`: [`0.0.11756677@1796531831.156077861`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531831.156077861) (S2) |
-| Unfreeze at lock end | The PRP planned a long-term scheduled `TokenUnfreezeTransaction`, but testnet refuses to schedule it. The server unfreezes at the lock's end instead and posts `unlock` to HCS (the PRP's fallback) | `packages/hedera/src/freeze.ts` (`buildUnfreeze`, `buildScheduledUnfreeze`), `apps/server/src/game/locks.ts` | Schedule refused (`SCHEDULED_TRANSACTION_NOT_IN_WHITELIST`): [`0.0.11756677@1796531835.068318354`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531835.068318354); unfreeze at lock end: [`0.0.11756677@1796531880.322037234`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531880.322037234) (S2) |
-| Fee-schedule update | Clears the fee for the tax-free cash-out window, then restores it (`TokenFeeScheduleUpdateTransaction`) | `packages/hedera/src/token.ts` (`buildFeeScheduleUpdate`), `apps/server/src/game/settlement.ts` | Clear: [`0.0.11756677@1796532699.477454761`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532699.477454761); restore: [`0.0.11756677@1796532700.056521762`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532700.056521762) (S4) |
-| Atomic swaps | Every buy, sell and accepted Shark offer is one `TransferTransaction` with the HBAR and DIAM legs, signed by both parties | `packages/hedera/src/transfers.ts` (`buildTransfer`), `apps/server/src/game/trading.ts` | Buy: [`0.0.11756677@1796532691.055699942`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532691.055699942); sell to the desk: [`0.0.11756677@1796532691.667528238`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532691.667528238) (S3) |
-| HCS commit/reveal | Snapshot times and Shark plans are hashed (SHA-256 of canonical JSON) and committed to HCS before they matter, then revealed; the payout split is posted with its hash | `packages/hedera/src/hcs.ts`, `apps/server/src/chain/hcsLog.ts`, `apps/server/src/game/snapshots.ts`, `apps/server/src/shark/service.ts`, `packages/core/src/snapshots.ts`, `packages/core/src/payout.ts`; checked in `apps/web/src/lib/verify.ts` | Topic [`0.0.11756682`](https://hashscan.io/testnet/topic/0.0.11756682); messages _pending_ `pnpm e2e` |
+| Freeze | A lock freezes the player's DIAM (`TokenFreezeTransaction`, HOUSE holds the freeze key) | `packages/hedera/src/freeze.ts` (`buildFreeze`), `apps/server/src/game/locks.ts` | [`0.0.11756677@1796531831.583543671`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531831.583543671); a sell while frozen fails with `ACCOUNT_FROZEN_FOR_TOKEN`: [`0.0.11756677@1796531831.156077861`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531831.156077861) (S2). A player's lock in a round: [`0.0.11756677@1796565958.068630183`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565958.068630183) (e2e) |
+| Unfreeze at lock end | The PRP planned a long-term scheduled `TokenUnfreezeTransaction`, but testnet refuses to schedule it. The server unfreezes at the lock's end instead and posts `unlock` to HCS (the PRP's fallback) | `packages/hedera/src/freeze.ts` (`buildUnfreeze`, `buildScheduledUnfreeze`), `apps/server/src/game/locks.ts` | Schedule refused (`SCHEDULED_TRANSACTION_NOT_IN_WHITELIST`): [`0.0.11756677@1796531835.068318354`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531835.068318354); unfreeze at lock end: [`0.0.11756677@1796531880.322037234`](https://hashscan.io/testnet/transaction/0.0.11756677@1796531880.322037234) (S2). In a round: [`0.0.11756677@1796565970.751179633`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565970.751179633) (e2e) |
+| Fee-schedule update | Clears the fee for the tax-free cash-out window, then restores it (`TokenFeeScheduleUpdateTransaction`) | `packages/hedera/src/token.ts` (`buildFeeScheduleUpdate`), `apps/server/src/game/settlement.ts` | Clear: [`0.0.11756677@1796532699.477454761`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532699.477454761); restore: [`0.0.11756677@1796532700.056521762`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532700.056521762) (S4). The game token's cash-out window: [`0.0.11756677@1796566147.238735613`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566147.238735613), then [`0.0.11756677@1796566268.913716693`](https://hashscan.io/testnet/transaction/0.0.11756677@1796566268.913716693) (e2e) |
+| Atomic swaps | Every buy, sell and accepted Shark offer is one `TransferTransaction` with the HBAR and DIAM legs, signed by both parties | `packages/hedera/src/transfers.ts` (`buildTransfer`), `apps/server/src/game/trading.ts` | Buy: [`0.0.11756677@1796532691.055699942`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532691.055699942); sell to the desk: [`0.0.11756677@1796532691.667528238`](https://hashscan.io/testnet/transaction/0.0.11756677@1796532691.667528238) (S3). Through the server: buy [`0.0.11756677@1796565406.040797325`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565406.040797325), sell [`0.0.11756677@1796565409.462551721`](https://hashscan.io/testnet/transaction/0.0.11756677@1796565409.462551721) (`pnpm check:core-loop`); a Shark dump [`0.0.11756679@1796565979.968323729`](https://hashscan.io/testnet/transaction/0.0.11756679@1796565979.968323729) (e2e) |
+| HCS commit/reveal | Snapshot times and Shark plans are hashed (SHA-256 of canonical JSON) and committed to HCS before they matter, then revealed; the payout split is posted with its hash | `packages/hedera/src/hcs.ts`, `apps/server/src/chain/hcsLog.ts`, `apps/server/src/game/snapshots.ts`, `apps/server/src/shark/service.ts`, `packages/core/src/snapshots.ts`, `packages/core/src/payout.ts`; checked in `apps/web/src/lib/verify.ts` | Topic [`0.0.11756682`](https://hashscan.io/testnet/topic/0.0.11756682). Round 2 posted 19 messages, ending with `round_end` at sequence 23. e2e re-hashed the snapshot commit, the Shark's plan and the payout split, and all matched |
 | Mirror-node reconciliation | Every 10 s, each player's DIAM balance is checked against the mirror node; a transfer the server didn't make is recorded as `external`, and an outflow forfeits points | `apps/server/src/game/reconcile.ts`, `packages/hedera/src/mirror.ts` | Read-only, no transaction of its own |
-| Payouts | POT pays the pot pro rata in batched transfers, and the split's hash goes to HCS | `apps/server/src/game/settlement.ts`, `packages/core/src/payout.ts`, `packages/hedera/src/transfers.ts` (`fanOut`) | One POT transfer to 9 recipients: [`0.0.11756678@1796531901.680209374`](https://hashscan.io/testnet/transaction/0.0.11756678@1796531901.680209374); 10 exceed the 10-entry limit: [`0.0.11756678@1796531901.829696059`](https://hashscan.io/testnet/transaction/0.0.11756678@1796531901.829696059) (S6). Round payouts _pending_ `pnpm e2e` |
-| Custodial accounts | Join creates and funds a testnet account (`maxAutomaticTokenAssociations = 1`), so judges need no wallet | `packages/hedera/src/accounts.ts`, `apps/server/src/game/join.ts`, `apps/server/src/security/crypto.ts` | [`0.0.11756281@1796531888.277150372`](https://hashscan.io/testnet/transaction/0.0.11756281@1796531888.277150372); median 774 ms and a 1.0006 HBAR fee over 12 creations (S6). The full join is _pending_ `pnpm check:core-loop` |
+| Payouts | POT pays the pot pro rata in batched transfers, and the split's hash goes to HCS | `apps/server/src/game/settlement.ts`, `packages/core/src/payout.ts`, `packages/hedera/src/transfers.ts` (`fanOut`) | One POT transfer to 9 recipients: [`0.0.11756678@1796531901.680209374`](https://hashscan.io/testnet/transaction/0.0.11756678@1796531901.680209374); 10 exceed the 10-entry limit: [`0.0.11756678@1796531901.829696059`](https://hashscan.io/testnet/transaction/0.0.11756678@1796531901.829696059) (S6). Round 2's payout to 5 players: [`0.0.11756678@1796566138.699127300`](https://hashscan.io/testnet/transaction/0.0.11756678@1796566138.699127300) (e2e) |
+| Custodial accounts | Join creates and funds a testnet account (`maxAutomaticTokenAssociations = 1`), so judges need no wallet | `packages/hedera/src/accounts.ts`, `apps/server/src/game/join.ts`, `apps/server/src/security/crypto.ts` | [`0.0.11756281@1796531888.277150372`](https://hashscan.io/testnet/transaction/0.0.11756281@1796531888.277150372); median 774 ms and a 1.0006 HBAR fee over 12 creations (S6). A full join through the server took 2384 ms: [`0.0.11756281@1796565398.874874133`](https://hashscan.io/testnet/transaction/0.0.11756281@1796565398.874874133) (`pnpm check:core-loop`) |
 
 The topic carries these message types: `round_start`, `snapshot_hit`, `snapshot_reveal`,
 `crash_start`, `crash_end`, `shark_plan_commit`, `shark_action`, `rumor`, `shark_plan_reveal`,
@@ -156,8 +158,9 @@ The topic carries these message types: `round_start`, `snapshot_hit`, `snapshot_
   checkable.
 - **How it profits:** it dumps to scare holders, they panic-sell, and it buys back cheaper. Its PnL
   is marked to market (`HBAR + DIAM × price − baseline`). PnL is shown live and posted in
-  `round_end`, and each round's PnL is added to the total in its ENS record. Whether it really
-  profits will show in the testnet rounds.
+  `round_end`, and each round's PnL is added to the total in its ENS record. In its first full testnet round
+  (3 minutes, `pnpm e2e`) it lost 28.63 HBAR. Its dumps are taxed 20% like anyone's, and that tax
+  filled a 1,400.85 DIAM pot for the holders.
 - **Rumors** are in-game fiction only. A pattern filter (`apps/server/src/shark/rumorFilter.ts`)
   checks each one, and in LLM mode an LLM self-check does too. A rumor that fails is dropped.
 - **Two modes:**
@@ -209,7 +212,7 @@ submitting.
 |---|---|---|
 | **Hedera: "Most Profitable Agent"** | An agent with its own Hedera account that earns on-chain and logs its decisions | The Shark: its own account, its own fees, a live marked-to-market PnL, and every decision on HCS (`shark_plan_commit`, `shark_action`, `rumor`, `shark_plan_reveal`), with plans committed before it acts. It is built on HTS custom fees, freeze, fee-schedule updates, atomic transfers and HCS ([feature map](#hedera-feature-map)). |
 | **ENS: "AI agents with ENSv2"** | AI agents with ENS names and live records; no hard-coded values | `shark.<parent>` with its role, Hedera account, PnL records and ENSIP-26 agent records; `<handle>.<parent>` for every player, with badges. ENSv2 on Sepolia, every value read live with viem ([ENS](#ens-sepolia)). |
-| **Finalist judging** | A judge plays within about 10 s, with no wallet | A custodial testnet account is created and funded at join. Creating one took a median of 774 ms on testnet (S6); `pnpm check:core-loop` will measure the full join. |
+| **Finalist judging** | A judge plays within about 10 s, with no wallet | A custodial testnet account is created and funded at join. A real join through the server took 2.4 s on testnet (`pnpm check:core-loop`). |
 
 ## Setup
 
@@ -325,8 +328,9 @@ database. The server needs no persistent volume.
 - **What has run on a live network (2026-12-06):**
   - testnet setup and spikes S1–S4 and S6 ([docs/evidence.md](docs/evidence.md));
   - S5's Sepolia read path (two reads);
-  - not yet: the database, S5's write path and `pnpm ens:setup`, `pnpm check:core-loop`,
-    `pnpm e2e` and the deployment.
+  - the database checks (`pnpm db:migrate`, `pnpm db:check`), `pnpm check:core-loop`, and a
+    full round with bots (`pnpm e2e`);
+  - not yet: S5's write path, `pnpm ens:setup` and the deployment.
 - **The sell desk (VERIFY S1, a change from PRP §4.2):**
   - Hedera exempts the token's treasury from custom fees even as a receiver, so a sell to HOUSE
     paid no exit tax. Neither of the PRP's fallbacks covers this.
@@ -374,6 +378,10 @@ database. The server needs no persistent volume.
   - no new round can start until the tax is restored.
 
   A server restart during the window restores the tax on its next tick once the window has passed.
+- **The Shark's HBAR comes from the mirror node,** a few seconds behind consensus, because the
+  network no longer answers `AccountBalanceQuery`. Its PnL can miss a trade made in the last
+  few seconds. Before this fix, round 1 over-funded the Shark by 20 HBAR, so round 1's recorded
+  PnL is off by 20 HBAR ([docs/evidence.md](docs/evidence.md)).
 - **Bots share the pot like players;** set `PAYOUT_TO_BOTS=false` to pay people only.
 - **Loyal-holder tips live in server memory:** a restart drops open tips. The plans stay committed
   on HCS and are still revealed.

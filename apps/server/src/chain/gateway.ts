@@ -16,8 +16,8 @@ import {
   createClient,
   exitTaxFees,
   generateCustodialKey,
-  hbarBalance,
   lookupReceipt,
+  mirrorHbarBalance,
   mirrorSchedule,
   mirrorTokenBalance,
   mirrorTokenMovements,
@@ -133,7 +133,10 @@ export interface ChainGateway {
   tokenBalance(accountId: string): Promise<bigint | null>;
   /** Recent DIAM movements of one account from the mirror, newest first (PRP §5 reconciliation). */
   tokenMovements(accountId: string): Promise<TokenMovement[]>;
-  /** The Shark's HBAR from a (free) consensus-node balance query: includes the fees it paid. */
+  /**
+   * The Shark's HBAR from the mirror node: includes the fees it paid, a few
+   * seconds behind consensus (the network no longer answers AccountBalanceQuery).
+   */
   sharkTinybars(): Promise<bigint>;
   close(): void;
 }
@@ -314,8 +317,10 @@ export class HederaGateway implements ChainGateway {
     return mirrorTokenMovements(this.cfg.mirrorUrl, accountId, this.cfg.tokenId);
   }
 
-  sharkTinybars(): Promise<bigint> {
-    return hbarBalance(this.#clients.shark, this.sharkId);
+  async sharkTinybars(): Promise<bigint> {
+    const tinybars = await mirrorHbarBalance(this.cfg.mirrorUrl, this.sharkId);
+    if (tinybars == null) throw new Error('the mirror node does not know the Shark account yet');
+    return tinybars;
   }
 
   close(): void {

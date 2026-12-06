@@ -12,6 +12,12 @@ import { SepoliaEnsWriter } from './chain/ensJobs.ts';
 
 const envFile = path.resolve(import.meta.dirname, '../../../.env.local');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
+// A relative DATABASE_CA_CERT path in .env.local is relative to the repository root, where
+// the file lives, not to apps/server (the working directory under `pnpm dev`).
+const caCert = process.env.DATABASE_CA_CERT;
+if (caCert && !caCert.includes('-----BEGIN CERTIFICATE-----') && !path.isAbsolute(caCert)) {
+  process.env.DATABASE_CA_CERT = path.resolve(path.dirname(envFile), caCert);
+}
 
 let config;
 try {
